@@ -263,9 +263,15 @@ class RemoteServersTest {
       tools.call(UUID.randomUUID(), ToolCall("call", ToolCallFunction(name, arguments)))
     }
 
-    val names = tools.definitions().map { it.function.name }
+    val conversation = UUID.randomUUID()
+    val definitions = tools.definitions(conversation)
+    val names = definitions.map { it.function.name }
     assertContains(names, "exec")
     assertContains(names, "git_sync")
+    assertContains(
+        definitions.first { it.function.name == "exec" }.function.description,
+        "~/work/sessions/$conversation/",
+    )
 
     assertEquals(
         "Exit status 0. It wrote:\n$testUser\n",
@@ -287,6 +293,31 @@ class RemoteServersTest {
         "`b` was up to date with `a`.",
         call("git_sync", """{"from":"a","to":"b","repo":"tool"}"""),
     )
+  }
+
+  @Test
+  fun `removes a conversation's working trees, keeping its branches`() {
+    val conversation = UUID.randomUUID()
+    val other = UUID.randomUUID()
+    a.run("mkdir -p ~/work/repos && git init -q -b main ~/work/repos/trees")
+    commit(a, "trees", "main", "one")
+    for (id in listOf(conversation, other)) {
+      a.run("git -C ~/work/repos/trees worktree add -q --detach ~/work/sessions/$id/trees main")
+    }
+    a.run("git -C ~/work/sessions/$conversation/trees switch -q -c mine")
+
+    Workspaces(store, connections).remove("a", conversation)
+
+    assertEquals("gone\n", a.run("test -e ~/work/sessions/$conversation || echo gone"))
+    assertEquals(
+        listOf("/home/$testUser/work/repos/trees", "/home/$testUser/work/sessions/$other/trees"),
+        a.run("git -C ~/work/repos/trees worktree list --porcelain | grep ^worktree")
+            .lines()
+            .filter { it.isNotBlank() }
+            .map { it.removePrefix("worktree ") },
+    )
+    // Free to check out again, as its worktree is gone
+    a.run("git -C ~/work/sessions/$other/trees switch -q mine")
   }
 
   @Test

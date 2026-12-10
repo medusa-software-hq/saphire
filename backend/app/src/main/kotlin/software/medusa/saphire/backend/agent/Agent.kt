@@ -95,7 +95,8 @@ class Agent(
     val written = StringBuilder()
     var savedAt = 0L
 
-    return llmClient.complete(messages, tools.definitions(), cancellation) { piece ->
+    return llmClient.complete(messages, tools.definitions(job.conversationId), cancellation) { piece
+      ->
       written.append(piece)
       val now = System.currentTimeMillis()
       if (now - savedAt >= partialIntervalMillis) {
