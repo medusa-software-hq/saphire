@@ -68,7 +68,8 @@ private data class RefUpdate(val old: String, val new: String, val ref: String)
  * [from]'s branches become `refs/remotes/<from>/<branch>` on [to], as a fetch would name them;
  * branches there that [from] no longer has are deleted. [to]'s own branches, its checkouts, its
  * index and its working tree are left as they are. Tags [to] lacks are copied; a tag it has,
- * pointing elsewhere, is kept. A repository missing on [to] is made with `git init`.
+ * pointing elsewhere, is kept. A repository missing on [to] is made with `git init`; one missing
+ * on [from] fails the sync, before anything is made on [to].
  */
 fun Connections.gitSync(
     from: String,
@@ -80,6 +81,7 @@ fun Connections.gitSync(
   if (from == to) throw RemoteException("A repository is synced from one server to another")
   val path = "$reposDirectory/$repo"
 
+  checkSource(from, repo, path, cancellation)
   val init =
       exec(
           to,
@@ -104,6 +106,51 @@ fun Connections.gitSync(
     source.close()
   }
   return cancellation.closingOnCancel(both) { sync(from, source, target) }
+}
+
+/** What the check of the source exits with when there's nothing at the repository's path. */
+private const val missingStatus = 3
+
+/** What it exits with when what's there isn't a Git repository. */
+private const val notGitStatus = 4
+
+/**
+ * Fails, saying so plainly, unless [from] has repository [repo] at [path], before anything is made
+ * on the target; Git itself would say only that it "does not appear to be a git repository".
+ */
+private fun Connections.checkSource(
+    from: String,
+    repo: String,
+    path: String,
+    cancellation: Cancellation,
+) {
+  val check =
+      exec(
+          from,
+          // The repository must be the directory itself, as for `git upload-pack`, not one around it
+          "test -e $path || exit $missingStatus; " +
+              "dir=\$(cd $path && pwd -P) && " +
+              "git=\$(git -C $path rev-parse --absolute-git-dir 2>/dev/null) && " +
+              "{ [ \"\$git\" = \"\$dir\" ] || [ \"\$git\" = \"\$dir/.git\" ]; } || " +
+              "exit $notGitStatus",
+          setupTimeout,
+          cancellation,
+      )
+  when (check.exitStatus) {
+    0 -> Unit
+    missingStatus ->
+        throw RemoteException(
+            "`$from` has no repository `$repo`: there's nothing at `$path` there. Clone it there " +
+                "first, or sync it from a server that has it"
+        )
+    notGitStatus ->
+        throw RemoteException("`$path` on `$from` is there, but isn't a Git repository")
+    else ->
+        throw RemoteException(
+            "Checking for `$path` on `$from` failed" +
+                check.output.trim().let { if (it.isEmpty()) "" else ": $it" }
+        )
+  }
 }
 
 /** `git upload-pack` or `git receive-pack`, run on a server, with its input and output. */
