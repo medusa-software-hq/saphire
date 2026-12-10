@@ -32,6 +32,10 @@ private val logger = LoggerFactory.getLogger(Connections::class.java)
 /** Which server a session is for, kept with it from before it exchanges keys. */
 private val serverNameKey = AttributeRepository.AttributeKey<String>()
 
+/** The name of the server [session] is for, as it was given as it connected. */
+private fun serverOf(session: ClientSession): String? =
+    session.connectionContext?.getAttribute(serverNameKey)
+
 private const val connectSeconds = 15L
 
 private const val authMinutes = 2L
@@ -165,10 +169,6 @@ class Connections(
         start()
       }
 
-  /** The name of the server [session] is for, as it was given as it connected. */
-  private fun serverOf(session: ClientSession): String? =
-      session.connectionContext?.getAttribute(serverNameKey)
-
   private fun entry(name: String) = entries.computeIfAbsent(name) { Entry(it) }
 
   /** Calls [listener] with a server's name each time its connection's state changes. */
@@ -194,6 +194,13 @@ class Connections(
       }
     }
   }
+
+  /**
+   * The open session to [name], if there's one; none otherwise, or while it's being opened. Never
+   * connects, nor waits for a connection being opened.
+   */
+  fun openSession(name: String): ClientSession? =
+      entries[name]?.session?.takeIf { it.isOpen && it.isAuthenticated }
 
   /** The open session to [name], connecting to it if there's none. */
   fun session(name: String): ClientSession {

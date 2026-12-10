@@ -154,21 +154,31 @@ function ConnectButton({ view }: { readonly view: ServerView }) {
   );
 }
 
-/** The servers, in the sidebar: each one's connection, which a click opens or closes. */
+/**
+ * The servers, in the sidebar: each one's connection, which a click opens or closes, with the way to
+ * their repositories and to setting them up.
+ */
 export function ServerList({
   servers,
   onManage,
+  onRepos,
 }: {
   readonly servers: readonly ServerView[];
   readonly onManage: () => void;
+  readonly onRepos: () => void;
 }) {
   return (
     <section className="server-list">
       <h2>
         Servers
-        <button type="button" className="link" onClick={onManage}>
-          Manage
-        </button>
+        <span className="heading-actions">
+          <button type="button" className="link" onClick={onRepos}>
+            Repos
+          </button>
+          <button type="button" className="link" onClick={onManage}>
+            Manage
+          </button>
+        </span>
       </h2>
       {servers.length === 0 && <p className="hint">None yet.</p>}
       {servers.map((view) => {

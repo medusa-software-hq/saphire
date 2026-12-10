@@ -14,8 +14,12 @@ import {
 } from './api.ts';
 import { Composer, Messages } from './Conversation.tsx';
 import { messageOf } from './http.ts';
+import { ReposPage } from './Repos.tsx';
 import { ServerList, ServersPage, useServers } from './Servers.tsx';
 import { useAct, useToasts } from './Toasts.tsx';
+
+/** What the main pane shows: a conversation, or one of the pages. */
+type Page = 'chat' | 'servers' | 'repos';
 
 /** How often a conversation being answered is read again, to follow the answer. */
 const followInterval = 500;
@@ -31,7 +35,7 @@ export function App() {
   const [summaries, setSummaries] = useState<readonly ConversationSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [active, setActive] = useState<Conversation | null>(null);
-  const [showServers, setShowServers] = useState(false);
+  const [page, setPage] = useState<Page>('chat');
   const servers = useServers();
   const act = useAct();
   const { notify } = useToasts();
@@ -161,7 +165,7 @@ export function App() {
           type="button"
           className="new-chat"
           onClick={() => {
-            setShowServers(false);
+            setPage('chat');
             setActiveId(null);
           }}
         >
@@ -176,7 +180,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setShowServers(false);
+                  setPage('chat');
                   setActiveId(summary.id);
                 }}
               >
@@ -195,11 +199,19 @@ export function App() {
             </div>
           ))}
         </nav>
-        <ServerList servers={servers} onManage={() => setShowServers(true)} />
+        <ServerList
+          servers={servers}
+          onManage={() => setPage('servers')}
+          onRepos={() => setPage('repos')}
+        />
       </aside>
-      {showServers ? (
+      {page === 'servers' ? (
         <main className="chat">
           <ServersPage servers={servers} />
+        </main>
+      ) : page === 'repos' ? (
+        <main className="chat">
+          <ReposPage servers={servers} />
         </main>
       ) : (
         <main className="chat">
