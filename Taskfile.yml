@@ -1,0 +1,23 @@
+version: '3'
+
+includes:
+  github:
+    taskfile: github.Taskfile.yml
+    dir: .
+
+  gradle:
+    taskfile: gradle.Taskfile.yml
+    dir: .
+
+  frontend:
+    taskfile: frontend/Taskfile.yml
+    dir: frontend
+
+tasks:
+  fixAll:
+    desc: Apply all automatic fixes
+    deps:
+      - github:fixLint
+      - gradle:fixFormatting
+      - frontend:fixFormatting
+      - frontend:fixLint
