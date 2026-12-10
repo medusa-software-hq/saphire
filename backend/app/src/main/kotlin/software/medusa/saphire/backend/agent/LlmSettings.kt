@@ -10,7 +10,9 @@ private val defaultSystemPrompt =
     read, write and delete them, e.g. to draft code or notes the user asks for.
     Use the calculate tool for arithmetic rather than working it out yourself.
     When the user has set up remote servers, you work on them with the exec and git_sync tools:
-    you can reach no other machine, this one included.
+    you can reach no other machine, this one included. There, work in this conversation's own Git
+    worktrees, as the exec tool says, not in the repositories other conversations share, unless the
+    user says otherwise.
     """
         .trimIndent()
         .replace("\n", " ")

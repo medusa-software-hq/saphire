@@ -1,12 +1,14 @@
 package software.medusa.saphire.backend.agent
 
 import java.time.Duration
+import java.util.UUID
 import software.medusa.saphire.backend.remote.Connections
 import software.medusa.saphire.backend.remote.RemoteException
 import software.medusa.saphire.backend.remote.exec
 import software.medusa.saphire.backend.remote.gitSync
 import software.medusa.saphire.backend.remote.repoNamePattern
 import software.medusa.saphire.backend.remote.reposDirectory
+import software.medusa.saphire.backend.remote.sessionDirectory
 import software.medusa.saphire.backend.storage.ServerStore
 
 private const val defaultExecSeconds = 600L
@@ -19,7 +21,8 @@ private const val maxExecSeconds = 3 * 60 * 60L
  * through them, this one included.
  */
 class RemoteTools(private val store: ServerStore, private val connections: Connections) {
-  fun definitions(): List<ToolDefinition> {
+  /** The tools, as the model is told of them in conversation [conversationId]. */
+  fun definitions(conversationId: UUID): List<ToolDefinition> {
     val servers = store.servers()
     if (servers.isEmpty()) return emptyList()
     val names =
@@ -27,10 +30,18 @@ class RemoteTools(private val store: ServerStore, private val connections: Conne
     val serverProperty = { what: String ->
       mapOf("type" to "string", "enum" to servers.map { it.name }, "description" to what)
     }
-    return listOf(execDefinition(names, serverProperty), syncDefinition(serverProperty))
+    val session = sessionDirectory(conversationId)
+    return listOf(
+        execDefinition(names, session, serverProperty),
+        syncDefinition(session, serverProperty),
+    )
   }
 
-  private fun execDefinition(names: String, serverProperty: (String) -> Map<String, Any>) =
+  private fun execDefinition(
+      names: String,
+      session: String,
+      serverProperty: (String) -> Map<String, Any>,
+  ) =
       ToolDefinition(
           ToolFunction(
               "exec",
@@ -38,7 +49,13 @@ class RemoteTools(private val store: ServerStore, private val connections: Conne
                   "directory, with no input and no terminal, and gives what it wrote to its " +
                   "output and errors, and its exit status. The servers are $names; the " +
                   "repositories are in `$reposDirectory/` on each. Use it for git, builds and " +
-                  "tests. Each call is a new shell: `cd` in the same command.",
+                  "tests. Each call is a new shell: `cd` in the same command. " +
+                  "Other conversations share `$reposDirectory/`, so unless the user says " +
+                  "otherwise, don't change files or switch branches there: work in this " +
+                  "conversation's own Git worktrees, in `$session/`, made as you first need " +
+                  "them, e.g. `git -C $reposDirectory/<repo> worktree add --detach " +
+                  "$session/<repo> main`. Git checks a branch out in one worktree at most, so " +
+                  "stay detached, or make a branch of your own to commit on.",
               objectOf(
                   "server" to serverProperty("The server to run it on"),
                   "command" to mapOf("type" to "string", "description" to "The command"),
@@ -54,17 +71,18 @@ class RemoteTools(private val store: ServerStore, private val connections: Conne
           )
       )
 
-  private fun syncDefinition(serverProperty: (String) -> Map<String, Any>) =
+  private fun syncDefinition(session: String, serverProperty: (String) -> Map<String, Any>) =
       ToolDefinition(
           ToolFunction(
               "git_sync",
               "Copies a repository's Git objects and branches from one remote server to " +
                   "another, e.g. to build or test there what was done on the primary. `from`'s " +
                   "branches become `refs/remotes/<from>/<branch>` on `to`, as after a fetch, so " +
-                  "check one out there with exec, e.g. `git -C $reposDirectory/<repo> switch " +
-                  "--detach <from>/<branch>`. Nothing else on `to` changes: not its own " +
-                  "branches, nor its working tree. Commit on `from` first: uncommitted work " +
-                  "isn't copied. A repository missing on `to` is made.",
+                  "check one out in this conversation's worktree there with exec, e.g. `git -C " +
+                  "$session/<repo> switch --detach <from>/<branch>`. Nothing else on `to` " +
+                  "changes: not its own branches, nor any working tree. Commit to a branch on " +
+                  "`from` first: uncommitted work, and commits on no branch, aren't copied. A " +
+                  "repository missing on `to` is made.",
               objectOf(
                   "from" to serverProperty("The server to copy from; usually the primary"),
                   "to" to serverProperty("The server to copy to"),
