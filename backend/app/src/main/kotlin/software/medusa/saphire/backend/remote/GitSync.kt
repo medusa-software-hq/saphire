@@ -127,7 +127,7 @@ private fun Connections.checkSource(
   val check =
       exec(
           from,
-          // The repository must be the directory itself, as for `git upload-pack`, not one around it
+          // The repository must be the directory itself, as `git upload-pack` wants, not one above
           "test -e $path || exit $missingStatus; " +
               "dir=\$(cd $path && pwd -P) && " +
               "git=\$(git -C $path rev-parse --absolute-git-dir 2>/dev/null) && " +
@@ -143,8 +143,7 @@ private fun Connections.checkSource(
             "`$from` has no repository `$repo`: there's nothing at `$path` there. Clone it there " +
                 "first, or sync it from a server that has it"
         )
-    notGitStatus ->
-        throw RemoteException("`$path` on `$from` is there, but isn't a Git repository")
+    notGitStatus -> throw RemoteException("`$path` on `$from` is there, but isn't a Git repository")
     else ->
         throw RemoteException(
             "Checking for `$path` on `$from` failed" +
