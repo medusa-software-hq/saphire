@@ -12,6 +12,8 @@ dependencies {
   implementation("io.micronaut:micronaut-http-server-netty")
   implementation("io.micronaut.kotlin:micronaut-kotlin-runtime")
   implementation("io.micronaut.serde:micronaut-serde-jackson")
+  // The servers' changes, pushed to the page as server-sent events
+  implementation("io.projectreactor:reactor-core")
   implementation("com.zaxxer:HikariCP")
   implementation("org.flywaydb:flyway-core")
   implementation(libs.sqlite.jdbc)

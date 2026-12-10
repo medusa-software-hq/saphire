@@ -1,43 +1,165 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  type ConnectionState,
   type ServerSettings,
   type ServerView,
   addServer,
   connect,
   deleteServer,
   disconnect,
+  followServers,
   forgetHostKey,
+  isOpening,
+  isProblem,
   makePrimary,
   updateServer,
 } from './servers.ts';
+import { useAct, useToasts } from './Toasts.tsx';
 
-const statusLabels = {
-  DISCONNECTED: 'Not connected',
-  CONNECTING: 'Connecting…',
-  CONNECTED: 'Connected',
-  FAILED: 'Failed',
+const problemTitles = {
+  FAILED: "Couldn't connect",
+  HOST_KEY_CHANGED: 'Host key changed',
+  LOST: 'Connection lost',
 } as const;
 
-/** A server's connection, as a dot of its color. */
-export function StatusDot({ view }: { readonly view: ServerView }) {
+/**
+ * The servers, as the backend tells of them as they change. Shows a toast when a connection fails
+ * or is lost, and when the backend can't be reached.
+ */
+export function useServers(): readonly ServerView[] {
+  const { notify, dismiss } = useToasts();
+  const [servers, setServers] = useState<readonly ServerView[]>([]);
+  /** How each connection was, as last told; null before the first time. */
+  const previous = useRef<ReadonlyMap<string, ConnectionState> | null>(null);
+
+  useEffect(
+    () =>
+      followServers(
+        (next) => {
+          const before = previous.current;
+          for (const { server, connection } of next) {
+            const was = before?.get(server.name);
+            const key = `server:${server.name}`;
+            const changed = was?.status !== connection.status || was.since !== connection.since;
+            // Those that failed before the page opened aren't news
+            if (before !== null && changed && isProblem(connection.status)) {
+              notify({
+                kind: connection.status === 'LOST' ? 'warning' : 'error',
+                title: `${server.name}: ${problemTitles[connection.status as keyof typeof problemTitles]}`,
+                text: connection.error ?? '',
+                key,
+              });
+            } else if (
+              changed &&
+              (isOpening(connection.status) || connection.status === 'CONNECTED')
+            ) {
+              dismiss(key);
+            }
+          }
+          previous.current = new Map(next.map((view) => [view.server.name, view.connection]));
+          setServers(next);
+        },
+        (up) => {
+          if (up) {
+            dismiss('backend');
+          } else {
+            notify({
+              kind: 'error',
+              text: "Can't reach Saphire's backend. Trying again…",
+              key: 'backend',
+              sticky: true,
+            });
+          }
+        },
+      ),
+    [notify, dismiss],
+  );
+
+  return servers;
+}
+
+/** The time now, in milliseconds since the epoch, ticking each second while [ticking]. */
+function useNow(ticking: boolean) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!ticking) {
+      return;
+    }
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+const minutesAndSeconds = (milliseconds: number) => {
+  const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
+
+/** What the connection is doing, in a few words. */
+function describe(view: ServerView, now: number): string {
+  const { status, attempt, attempts, deadline } = view.connection;
+  const retry = attempt !== undefined && attempt > 1 ? ` (try ${attempt} of ${attempts})` : '';
+  switch (status) {
+    case 'DISCONNECTED':
+      return 'Not connected';
+    case 'CONNECTING':
+      return `Connecting…${retry}`;
+    case 'EXCHANGING_KEYS':
+      return `Checking the host key…${retry}`;
+    case 'SIGNING_IN':
+      return view.server.identityFile === undefined
+        ? `Touch your security key · ${minutesAndSeconds((deadline ?? now) - now)} left`
+        : `Signing in…${retry}`;
+    case 'CONNECTED':
+      return 'Connected';
+    case 'LOST':
+      return 'Connection lost';
+    case 'FAILED':
+      return "Couldn't connect";
+    case 'HOST_KEY_CHANGED':
+      return 'Host key changed';
+  }
+}
+
+/** A server's connection: a dot of its color, then what it's doing, in a few words. */
+export function ConnectionStatus({ view }: { readonly view: ServerView }) {
   const { status, error } = view.connection;
+  const now = useNow(status === 'SIGNING_IN');
+  const text = describe(view, now);
   return (
-    <span
-      className={`status-dot ${status.toLowerCase()}`}
-      title={error === undefined ? statusLabels[status] : `${statusLabels[status]}: ${error}`}
-      aria-label={statusLabels[status]}
-    />
+    <span className="connection" title={error ?? text}>
+      <span className={`status-dot ${status.toLowerCase()}`} />
+      <span className="connection-text">{text}</span>
+    </span>
+  );
+}
+
+/** Opens or closes the server's connection, or stops it being opened, as fits how it is. */
+function ConnectButton({ view }: { readonly view: ServerView }) {
+  const act = useAct();
+  const { name } = view.server;
+  const { status } = view.connection;
+  const [label, action] =
+    status === 'CONNECTED'
+      ? ['Disconnect', disconnect]
+      : isOpening(status)
+        ? ['Cancel', disconnect]
+        : [isProblem(status) ? 'Try again' : 'Connect', connect];
+  return (
+    <button type="button" className="link" onClick={() => void act(() => action(name))}>
+      {label}
+    </button>
   );
 }
 
 /** The servers, in the sidebar: each one's connection, which a click opens or closes. */
 export function ServerList({
   servers,
-  onAct,
   onManage,
 }: {
   readonly servers: readonly ServerView[];
-  readonly onAct: (action: () => Promise<unknown>) => void;
   readonly onManage: () => void;
 }) {
   return (
@@ -51,22 +173,22 @@ export function ServerList({
       {servers.length === 0 && <p className="hint">None yet.</p>}
       {servers.map((view) => {
         const { name, primary } = view.server;
-        const connected = view.connection.status === 'CONNECTED';
         return (
           <div key={name} className="server-row">
-            <StatusDot view={view} />
-            <span className="server-name">
-              {name}
-              {primary && <span className="badge">primary</span>}
-            </span>
-            <button
-              type="button"
-              className="link"
-              disabled={view.connection.status === 'CONNECTING'}
-              onClick={() => onAct(() => (connected ? disconnect(name) : connect(name)))}
-            >
-              {connected ? 'Disconnect' : 'Connect'}
-            </button>
+            <div className="server-row-top">
+              <span className="server-name">
+                {name}
+                {primary && <span className="badge">primary</span>}
+              </span>
+              {view.connection.status === 'HOST_KEY_CHANGED' ? (
+                <button type="button" className="link" onClick={onManage}>
+                  Review
+                </button>
+              ) : (
+                <ConnectButton view={view} />
+              )}
+            </div>
+            <ConnectionStatus view={view} />
           </div>
         );
       })}
@@ -93,13 +215,8 @@ const settingsOf = (view: ServerView): ServerSettings => ({
 });
 
 /** Setting up the servers: adding, changing and removing them, and their host keys. */
-export function ServersPage({
-  servers,
-  onAct,
-}: {
-  readonly servers: readonly ServerView[];
-  readonly onAct: (action: () => Promise<unknown>) => Promise<boolean>;
-}) {
+export function ServersPage({ servers }: { readonly servers: readonly ServerView[] }) {
+  const act = useAct();
   /** The server being changed, or null while one is added. */
   const [editing, setEditing] = useState<string | null>(null);
   const [settings, setSettings] = useState<ServerSettings>(emptySettings);
@@ -110,7 +227,7 @@ export function ServersPage({
   };
 
   const save = async () => {
-    const saved = await onAct(() =>
+    const saved = await act(() =>
       editing === null ? addServer(settings) : updateServer(editing, settings),
     );
     if (saved) {
@@ -141,43 +258,44 @@ export function ServersPage({
       <table>
         <thead>
           <tr>
-            <th />
             <th>Name</th>
+            <th>Connection</th>
             <th>Address</th>
-            <th>Signs in with</th>
             <th>Host key</th>
             <th />
           </tr>
         </thead>
         <tbody>
           {servers.map((view) => {
-            const { server } = view;
+            const { server, connection } = view;
+            const keyChanged = connection.status === 'HOST_KEY_CHANGED';
             return (
               <tr key={server.name}>
                 <td>
-                  <StatusDot view={view} />
-                </td>
-                <td>
                   {server.name}
                   {server.primary && <span className="badge">primary</span>}
-                  {view.connection.error !== undefined && (
-                    <div className="server-error">{view.connection.error}</div>
+                </td>
+                <td>
+                  <ConnectionStatus view={view} />
+                  {isProblem(connection.status) && connection.error !== undefined && (
+                    <div className="server-error">{connection.error}</div>
                   )}
                 </td>
                 <td>
                   {server.user}@{server.host}:{server.port}
+                  <div className="hint">Signs in with {server.identityFile ?? 'the ssh-agent'}</div>
                 </td>
-                <td>{server.identityFile ?? 'ssh-agent'}</td>
                 <td className="host-key" title={server.hostKey}>
                   {server.hostKey === undefined ? (
                     'Not seen yet'
                   ) : (
                     <>
-                      {server.hostKey.split(' ')[0]}{' '}
+                      Kept{' '}
                       <button
                         type="button"
-                        className="link"
-                        onClick={() => void onAct(() => forgetHostKey(server.name))}
+                        className={keyChanged ? 'danger' : 'link'}
+                        title="Trust the next host key the server shows, e.g. after a reinstall"
+                        onClick={() => void act(() => forgetHostKey(server.name))}
                       >
                         Forget
                       </button>
@@ -186,11 +304,12 @@ export function ServersPage({
                 </td>
                 <td>
                   <div className="actions">
+                    {!keyChanged && <ConnectButton view={view} />}
                     {!server.primary && (
                       <button
                         type="button"
                         className="link"
-                        onClick={() => void onAct(() => makePrimary(server.name))}
+                        onClick={() => void act(() => makePrimary(server.name))}
                       >
                         Make primary
                       </button>
@@ -201,7 +320,7 @@ export function ServersPage({
                     <button
                       type="button"
                       className="link"
-                      onClick={() => void onAct(() => deleteServer(server.name))}
+                      onClick={() => void act(() => deleteServer(server.name))}
                     >
                       Remove
                     </button>

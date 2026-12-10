@@ -13,6 +13,7 @@ import software.medusa.saphire.backend.agent.Tools
 import software.medusa.saphire.backend.api.ConversationController
 import software.medusa.saphire.backend.api.HealthController
 import software.medusa.saphire.backend.api.ServerController
+import software.medusa.saphire.backend.api.ServerFeed
 import software.medusa.saphire.backend.remote.Connections
 import software.medusa.saphire.backend.remote.SshSettings
 import software.medusa.saphire.backend.storage.ConversationStore
@@ -68,7 +69,7 @@ data object SaphireStarter {
           .singletons(
               HealthController(),
               ConversationController(ConversationStore(dataSource), runner),
-              ServerController(serverStore, connections),
+              ServerController(serverStore, connections, ServerFeed(serverStore, connections)),
           )
           .properties(
               mapOf(

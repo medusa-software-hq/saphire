@@ -313,9 +313,15 @@ button {
 
 .server-row {
   display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.25rem 0;
+}
+
+.server-row-top {
+  display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.25rem 0;
 }
 
 .server-name {
@@ -339,6 +345,23 @@ button.link:disabled {
   cursor: default;
 }
 
+.connection {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.connection .status-dot {
+  margin-top: 0.3em;
+}
+
+.connection-text {
+  overflow-wrap: anywhere;
+}
+
 .status-dot {
   flex: none;
   display: inline-block;
@@ -352,12 +375,26 @@ button.link:disabled {
   background: #22c55e;
 }
 
-.status-dot.connecting {
+.status-dot.connecting,
+.status-dot.exchanging_keys,
+.status-dot.signing_in {
   background: #eab308;
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
-.status-dot.failed {
+.status-dot.lost {
+  background: #f97316;
+}
+
+.status-dot.failed,
+.status-dot.host_key_changed {
   background: #ef4444;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
 }
 
 .badge {
@@ -399,13 +436,24 @@ button.link:disabled {
 
 .servers-page .actions {
   display: flex;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
   justify-content: flex-end;
 }
 
 .servers-page .actions button,
-.servers-page .host-key {
+.servers-page .host-key,
+.servers-page td:first-child {
   white-space: nowrap;
+}
+
+.servers-page .server-error {
+  max-width: 20rem;
+  overflow-wrap: anywhere;
+}
+
+.servers-page td .hint {
+  font-size: 0.8rem;
 }
 
 .server-error {
@@ -448,4 +496,77 @@ button.link:disabled {
   grid-column: 1 / -1;
   display: flex;
   gap: 0.5rem;
+}
+
+button.danger {
+  border: 1px solid #ef4444;
+  border-radius: 0.25rem;
+  background: none;
+  padding: 0 0.375rem;
+  color: #ef4444;
+  font-size: 0.85rem;
+}
+
+.toasts {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: min(24rem, calc(100vw - 2rem));
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-left: 4px solid #3b82f6;
+  border-radius: 0.5rem;
+  background: Canvas;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 15%);
+  font-size: 0.875rem;
+  animation: toast-in 150ms ease-out;
+}
+
+.toast.error {
+  border-left-color: #ef4444;
+}
+
+.toast.warning {
+  border-left-color: #f97316;
+}
+
+.toast-body {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toast-body p {
+  margin: 0;
+}
+
+.toast-body strong {
+  display: block;
+  margin-bottom: 0.125rem;
+}
+
+.toast-close {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
 }
