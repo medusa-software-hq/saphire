@@ -68,8 +68,8 @@ private data class RefUpdate(val old: String, val new: String, val ref: String)
  * [from]'s branches become `refs/remotes/<from>/<branch>` on [to], as a fetch would name them;
  * branches there that [from] no longer has are deleted. [to]'s own branches, its checkouts, its
  * index and its working tree are left as they are. Tags [to] lacks are copied; a tag it has,
- * pointing elsewhere, is kept. A repository missing on [to] is made with `git init`; one missing
- * on [from] fails the sync, before anything is made on [to].
+ * pointing elsewhere, is kept. A repository missing on [to] is made with `git init`; one missing on
+ * [from] fails the sync, before anything is made on [to].
  */
 fun Connections.gitSync(
     from: String,
