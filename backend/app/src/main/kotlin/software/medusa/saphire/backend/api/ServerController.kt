@@ -2,18 +2,21 @@ package software.medusa.saphire.backend.api
 
 import io.micronaut.http.HttpResponse
 import io.micronaut.http.HttpStatus
+import io.micronaut.http.MediaType
 import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Delete
 import io.micronaut.http.annotation.Get
 import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.Put
+import io.micronaut.http.sse.Event
 import io.micronaut.scheduling.TaskExecutors
 import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.serde.annotation.Serdeable
-import software.medusa.saphire.backend.remote.ConnectionState
+import java.time.Duration
+import org.reactivestreams.Publisher
+import reactor.core.publisher.Flux
 import software.medusa.saphire.backend.remote.Connections
-import software.medusa.saphire.backend.remote.RemoteException
 import software.medusa.saphire.backend.storage.RemoteServer
 import software.medusa.saphire.backend.storage.ServerStore
 
@@ -29,9 +32,6 @@ data class ServerSettings(
     val primary: Boolean = false,
 )
 
-/** A server, with how Saphire's connection to it is. */
-@Serdeable data class ServerView(val server: RemoteServer, val connection: ConnectionState)
-
 private val namePattern = Regex("^[a-z0-9][a-z0-9-]{0,39}$")
 
 private val hostPattern = Regex("^[A-Za-z0-9.:\\[\\]_-]{1,253}$")
@@ -42,15 +42,47 @@ private const val defaultSshPort = 22
 
 private const val maxPort = 65535
 
+private val pingInterval: Duration = Duration.ofSeconds(10)
+
+private fun notFound() = HttpResponse.notFound(ApiError("There's no such server"))
+
+private fun problemWith(settings: ServerSettings): String? =
+    when {
+      !namePattern.matches(settings.name) ->
+          "A name is made of lowercase letters, digits and `-`, like `work-a`"
+      !hostPattern.matches(settings.host.trim()) -> "The host isn't a host name or an address"
+      settings.port != null && settings.port !in 1..maxPort -> "The port is from 1 to $maxPort"
+      !userPattern.matches(settings.user.trim()) -> "The user isn't a user name"
+      else -> null
+    }
+
 /**
  * The remote servers the agent works on: setting them up, and Saphire's connection to each, which
  * the user can open (touching their hardware key, if the ssh-agent asks) and close.
+ *
+ * Opening a connection takes a while, and goes through several steps, so it's started here and
+ * followed with [events], which tells of every change to the servers as it happens.
  */
 @Controller("/api/servers")
 @ExecuteOn(TaskExecutors.BLOCKING)
-class ServerController(private val store: ServerStore, private val connections: Connections) {
-  @Get
-  fun list(): List<ServerView> = store.servers().map { ServerView(it, connections.state(it.name)) }
+class ServerController(
+    private val store: ServerStore,
+    private val connections: Connections,
+    private val feed: ServerFeed,
+) {
+  @Get fun list(): List<ServerView> = feed.servers()
+
+  /**
+   * All the servers, as server-sent events: as they are now, then again each time they change. A
+   * `ping` comes between, every few seconds, so the page notices a backend that went away even
+   * through a proxy that keeps its side of the stream open.
+   */
+  @Get("/events", produces = [MediaType.TEXT_EVENT_STREAM])
+  fun events(): Publisher<Event<*>> =
+      Flux.merge(
+          feed.updates().map { Event.of(it) },
+          Flux.interval(pingInterval).map { Event.of("").name("ping") },
+      )
 
   @Post
   fun add(@Body settings: ServerSettings): HttpResponse<*> {
@@ -67,6 +99,7 @@ class ServerController(private val store: ServerStore, private val connections: 
             primary = settings.primary,
         )
     return if (store.add(server)) {
+      feed.changed()
       HttpResponse.created(view(settings.name))
     } else {
       HttpResponse.status<ApiError>(HttpStatus.CONFLICT)
@@ -93,33 +126,37 @@ class ServerController(private val store: ServerStore, private val connections: 
     }
     if (settings.primary) store.makePrimary(name)
     connections.disconnect(name)
+    feed.changed()
     return HttpResponse.ok(view(name))
   }
 
   @Post("/{name}/primary")
-  fun makePrimary(name: String): HttpResponse<*> =
-      if (store.makePrimary(name)) HttpResponse.ok(view(name)) else notFound()
+  fun makePrimary(name: String): HttpResponse<*> {
+    if (!store.makePrimary(name)) return notFound()
+    feed.changed()
+    return HttpResponse.ok(view(name))
+  }
 
   @Delete("/{name}")
   fun delete(name: String): HttpResponse<*> {
     if (!store.delete(name)) return notFound()
     connections.disconnect(name)
+    feed.changed()
     return HttpResponse.noContent<Any>()
   }
 
-  /** Connects to the server, or answers why it can't. */
+  /**
+   * Starts connecting to the server, and answers at once: [events] tells how it goes, and why it
+   * failed if it did.
+   */
   @Post("/{name}/connect")
   fun connect(name: String): HttpResponse<*> {
     if (store.server(name) == null) return notFound()
-    return try {
-      connections.session(name)
-      HttpResponse.ok(view(name))
-    } catch (exception: RemoteException) {
-      HttpResponse.status<ApiError>(HttpStatus.BAD_GATEWAY)
-          .body(ApiError(exception.message ?: "Connecting failed"))
-    }
+    connections.connectInBackground(name)
+    return HttpResponse.accepted<ServerView>().body(view(name))
   }
 
+  /** Closes the connection to the server, or stops it being opened. */
   @Post("/{name}/disconnect")
   fun disconnect(name: String): HttpResponse<*> {
     if (store.server(name) == null) return notFound()
@@ -132,21 +169,9 @@ class ServerController(private val store: ServerStore, private val connections: 
   fun forgetHostKey(name: String): HttpResponse<*> {
     if (!store.forgetHostKey(name)) return notFound()
     connections.disconnect(name)
+    feed.changed()
     return HttpResponse.ok(view(name))
   }
 
-  private fun view(name: String) =
-      ServerView(checkNotNull(store.server(name)), connections.state(name))
-
-  private fun notFound() = HttpResponse.notFound(ApiError("There's no such server"))
-
-  private fun problemWith(settings: ServerSettings): String? =
-      when {
-        !namePattern.matches(settings.name) ->
-            "A name is made of lowercase letters, digits and `-`, like `work-a`"
-        !hostPattern.matches(settings.host.trim()) -> "The host isn't a host name or an address"
-        settings.port != null && settings.port !in 1..maxPort -> "The port is from 1 to $maxPort"
-        !userPattern.matches(settings.user.trim()) -> "The user isn't a user name"
-        else -> null
-      }
+  private fun view(name: String) = checkNotNull(feed.view(name))
 }

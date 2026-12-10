@@ -1,15 +1,12 @@
 package software.medusa.saphire.backend.remote
 
-import io.micronaut.serde.annotation.Serdeable
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
-import java.security.GeneralSecurityException
-import java.security.KeyPair
 import java.security.PublicKey
 import java.time.Duration
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import org.apache.sshd.client.SshClient
@@ -24,10 +21,9 @@ import org.apache.sshd.common.config.keys.PublicKeyEntry
 import org.apache.sshd.common.keyprovider.KeyIdentityProvider
 import org.apache.sshd.common.session.Session
 import org.apache.sshd.common.session.SessionListener
-import org.apache.sshd.common.util.io.resource.PathResource
-import org.apache.sshd.common.util.security.SecurityUtils
 import org.apache.sshd.core.CoreModuleProperties
 import org.slf4j.LoggerFactory
+import software.medusa.saphire.backend.remote.ConnectionState.Status
 import software.medusa.saphire.backend.storage.RemoteServer
 import software.medusa.saphire.backend.storage.ServerStore
 
@@ -43,12 +39,6 @@ private const val authMinutes = 2L
 private const val heartbeatSeconds = 15L
 
 private const val heartbeatMissesAllowed = 4
-
-/** Why [exception] happened, in the words of its first cause, which MINA wraps in its own. */
-private fun reasonOf(exception: Throwable): String {
-  val root = generateSequence(exception) { it.cause }.last()
-  return root.message ?: root.javaClass.simpleName
-}
 
 /** How many times a connection the server hung up on is tried. */
 private const val connectAttempts = 3
@@ -82,29 +72,20 @@ data class SshSettings(
 private class HangUpException(message: String) : IOException(message)
 
 /** A server couldn't be reached, or refused what was asked of it. */
-class RemoteException(message: String, cause: Throwable? = null) : IOException(message, cause)
+open class RemoteException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-/** How Saphire's connection to a server is. */
-@Serdeable
-data class ConnectionState(
-    val status: Status,
-    /** Why it last failed, or why it was closed. */
-    val error: String? = null,
-) {
-  @Serdeable
-  enum class Status {
-    DISCONNECTED,
-    CONNECTING,
-    CONNECTED,
-    FAILED,
-  }
-}
+/** The user closed a connection as it was being opened. */
+private class CancelledException(name: String) :
+    RemoteException("Connecting to `$name` was cancelled")
 
 /**
  * Saphire's connections to the remote servers: one SSH session for each, in this process, opened
  * when it's first needed, or when the user asks, and opened again when it's needed after it closed.
  * Every command, and every stream of a sync, is a channel of it. It forwards nothing and opens no
  * socket on this machine, so nothing else here can use it; it closes as Saphire stops.
+ *
+ * Each connection's [ConnectionState] follows every step of opening it, and those who listen with
+ * [onChange] hear of each step. A connection being opened can be cancelled with [disconnect].
  *
  * Saphire signs in with the ssh-agent, or the key file the server's settings name, and reads
  * nothing of `~/.ssh`. A server's host key is kept the first time Saphire connects to it, and any
@@ -114,15 +95,50 @@ class Connections(
     private val store: ServerStore,
     private val settings: SshSettings = SshSettings(),
 ) : AutoCloseable {
-  private class Entry {
+  private inner class Entry(val name: String) {
+    /** Held while the connection is opened, so it's opened once for all who need it. */
     val lock = ReentrantLock()
     @Volatile var session: ClientSession? = null
-    @Volatile var state = ConnectionState(ConnectionState.Status.DISCONNECTED)
+    @Volatile var state = ConnectionState(Status.DISCONNECTED)
     /** Why the last host key was refused. */
     @Volatile var hostKeyProblem: String? = null
+    /** Moved on by [disconnect], so a connection being opened knows it was cancelled. */
+    val generation = AtomicInteger()
+    /** Stops the connection being opened, at whichever step it is. */
+    @Volatile var abort: (() -> Unit)? = null
+
+    fun moveTo(state: ConnectionState) {
+      this.state = state
+      listeners.forEach { it(name) }
+    }
+
+    /** Moves between [Status.SIGNING_IN] and [Status.AWAITING_SIGNATURE], keeping the deadline. */
+    fun awaitingSignature(awaiting: Boolean) {
+      val (from, to) =
+          if (awaiting) Status.SIGNING_IN to Status.AWAITING_SIGNATURE
+          else Status.AWAITING_SIGNATURE to Status.SIGNING_IN
+      val state = state
+      if (state.status == from) moveTo(state.copy(status = to))
+    }
+
+    /** Throws if the connection opened as of [generation] was cancelled since. */
+    fun checkCurrent(generation: Int) {
+      if (this.generation.get() != generation) throw CancelledException(name)
+    }
+
+    /** Lets [disconnect] stop the step being taken with [abort]; stops it at once if it's late. */
+    fun abortWith(generation: Int, abort: () -> Unit) {
+      this.abort = abort
+      if (this.generation.get() != generation) {
+        abort()
+        throw CancelledException(name)
+      }
+    }
   }
 
   private val entries = ConcurrentHashMap<String, Entry>()
+
+  private val listeners = CopyOnWriteArrayList<(String) -> Unit>()
 
   private val client =
       SshClient.setUpDefaultClient().apply {
@@ -132,54 +148,52 @@ class Connections(
         userAuthFactories = listOf(UserAuthPublicKeyFactory.INSTANCE)
         serverKeyVerifier = { session, _, key -> verify(session, key) }
         agentFactory =
-            UnixSocketAgentFactory(settings.agentSocket) { session ->
-              val name = (session as? ClientSession)?.let(::serverOf)
-              name != null && store.server(name)?.identityFile == null
-            }
+            UnixSocketAgentFactory(
+                settings.agentSocket,
+                usesAgent = { session ->
+                  val name = (session as? ClientSession)?.let(::serverOf)
+                  name != null && store.server(name)?.identityFile == null
+                },
+                awaitingSignature = { session, awaiting ->
+                  val name = (session as? ClientSession)?.let(::serverOf)
+                  name?.let(entries::get)?.awaitingSignature(awaiting)
+                },
+            )
         CoreModuleProperties.HEARTBEAT_INTERVAL.set(this, settings.heartbeatInterval)
         CoreModuleProperties.HEARTBEAT_NO_REPLY_MAX.set(this, settings.heartbeatMisses)
         CoreModuleProperties.AUTH_TIMEOUT.set(this, settings.authTimeout)
         start()
       }
 
-  /** The key pairs in the private key file [file], or why there are none Saphire can use. */
-  private fun keysIn(file: String): List<KeyPair> {
-    val path = Path.of(file.replaceFirst(Regex("^~(?=/|$)"), System.getProperty("user.home")))
-    if (!Files.isReadable(path)) throw RemoteException("Can't read the key file `$file`")
-    val keys =
-        try {
-          Files.newInputStream(path).use {
-            SecurityUtils.loadKeyPairIdentities(null, PathResource(path), it, null)
-          }
-        } catch (exception: GeneralSecurityException) {
-          throw RemoteException(
-              "Can't read the key file `$file`: ${reasonOf(exception)}",
-              exception,
-          )
-        } catch (exception: IOException) {
-          throw RemoteException(
-              "Can't read the key file `$file`: ${reasonOf(exception)}. If it has a passphrase, " +
-                  "add it to the ssh-agent and leave the key file empty",
-              exception,
-          )
-        }
-    if (keys == null || !keys.iterator().hasNext()) {
-      throw RemoteException(
-          "There's no private key in `$file`: name the private key file, like `~/.ssh/id_ed25519`, " +
-              "not its `.pub`"
-      )
-    }
-    return keys.toList()
-  }
-
   /** The name of the server [session] is for, as it was given as it connected. */
   private fun serverOf(session: ClientSession): String? =
       session.connectionContext?.getAttribute(serverNameKey)
 
-  private fun entry(name: String) = entries.computeIfAbsent(name) { Entry() }
+  private fun entry(name: String) = entries.computeIfAbsent(name) { Entry(it) }
+
+  /** Calls [listener] with a server's name each time its connection's state changes. */
+  fun onChange(listener: (String) -> Unit) {
+    listeners += listener
+  }
 
   fun state(name: String): ConnectionState =
-      entries[name]?.state ?: ConnectionState(ConnectionState.Status.DISCONNECTED)
+      entries[name]?.state ?: ConnectionState(Status.DISCONNECTED)
+
+  /**
+   * Opens the connection to [name] in the background, unless it's open or being opened; its state
+   * tells how it goes.
+   */
+  fun connectInBackground(name: String) {
+    val status = state(name).status
+    if (status == Status.CONNECTED || status.opening) return
+    Thread.ofVirtual().name("connect-$name").start {
+      try {
+        session(name)
+      } catch (_: RemoteException) {
+        // Its state says why
+      }
+    }
+  }
 
   /** The open session to [name], connecting to it if there's none. */
   fun session(name: String): ClientSession {
@@ -191,25 +205,31 @@ class Connections(
             return it
           }
       val server = store.server(name) ?: throw RemoteException("There's no server named `$name`")
-      entry.state = ConnectionState(ConnectionState.Status.CONNECTING)
+      val generation = entry.generation.get()
       try {
-        return connectRetrying(server, entry).also {
+        return connectRetrying(server, entry, generation).also {
           entry.session = it
-          entry.state = ConnectionState(ConnectionState.Status.CONNECTED)
+          entry.moveTo(ConnectionState(Status.CONNECTED))
         }
+      } catch (exception: CancelledException) {
+        logger.info("Connecting to {} was cancelled", name)
+        entry.moveTo(ConnectionState(Status.DISCONNECTED))
+        throw exception
       } catch (exception: IOException) {
+        val hostKeyProblem = entry.hostKeyProblem
+        entry.hostKeyProblem = null
         val message =
-            entry.hostKeyProblem
+            hostKeyProblem
                 ?: "Connecting to ${server.user}@${server.host}:${server.port} failed: " +
                     reasonOf(exception)
-        entry.hostKeyProblem = null
-        entry.state = ConnectionState(ConnectionState.Status.FAILED, message)
+        val status = if (hostKeyProblem != null) Status.HOST_KEY_CHANGED else Status.FAILED
+        entry.moveTo(ConnectionState(status, message))
         logger.warn("Connecting to {} failed", name, exception)
         throw RemoteException(message, exception)
       } finally {
-        if (entry.state.status == ConnectionState.Status.CONNECTING) {
-          entry.state =
-              ConnectionState(ConnectionState.Status.FAILED, "Connecting failed unexpectedly")
+        entry.abort = null
+        if (entry.state.status.opening) {
+          entry.moveTo(ConnectionState(Status.FAILED, "Connecting failed unexpectedly"))
         }
       }
     }
@@ -220,12 +240,14 @@ class Connections(
    * servers' SSH daemons do now and then. A refused host key, or sign-in, isn't tried again, so a
    * hardware key isn't asked to sign again for nothing.
    */
-  private fun connectRetrying(server: RemoteServer, entry: Entry): ClientSession {
+  private fun connectRetrying(server: RemoteServer, entry: Entry, generation: Int): ClientSession {
     var attempt = 1
     while (true) {
       try {
-        return connect(server, entry)
+        return connect(server, entry, generation, attempt)
       } catch (exception: IOException) {
+        // Closing it as it opened is what stopped it
+        entry.checkCurrent(generation)
         if (attempt >= connectAttempts || entry.hostKeyProblem != null || !isHangUp(exception)) {
           throw exception
         }
@@ -236,24 +258,42 @@ class Connections(
     }
   }
 
-  private fun connect(server: RemoteServer, entry: Entry): ClientSession {
+  private fun connect(
+      server: RemoteServer,
+      entry: Entry,
+      generation: Int,
+      attempt: Int,
+  ): ClientSession {
+    fun step(status: Status, timeout: Duration) =
+        entry.moveTo(
+            ConnectionState(
+                status,
+                attempt = attempt,
+                attempts = connectAttempts,
+                deadline = System.currentTimeMillis() + timeout.toMillis(),
+            )
+        )
+
+    entry.checkCurrent(generation)
     // Read before connecting, so a key file that won't do fails at once, and isn't tried again
     val keys = server.identityFile?.let(::keysIn).orEmpty()
+    step(Status.CONNECTING, settings.connectTimeout)
     val context = AttributeRepository.ofKeyValuePair(serverNameKey, server.name)
-    val session =
-        client
-            .connect(server.user, server.host, server.port, context, null)
-            .verify(settings.connectTimeout)
-            .session
+    val future = client.connect(server.user, server.host, server.port, context, null)
+    entry.abortWith(generation) { future.cancel() }
+    val session = future.verify(settings.connectTimeout).session
     try {
+      entry.abortWith(generation) { session.close(true) }
       keys.forEach(session::addPublicKeyIdentity)
       // The keys are exchanged first, which takes no touch of a hardware key: a server that hangs
       // there is noticed soon, and tried again
+      step(Status.EXCHANGING_KEYS, settings.connectTimeout)
       val ready =
           session.waitFor(
               EnumSet.of(ClientSessionEvent.WAIT_AUTH, ClientSessionEvent.CLOSED),
               settings.connectTimeout,
           )
+      entry.checkCurrent(generation)
       if (ClientSessionEvent.TIMEOUT in ready) {
         throw HangUpException(
             "The server didn't exchange keys in ${settings.connectTimeout.seconds} s"
@@ -261,8 +301,10 @@ class Connections(
       }
       // Only the agent may wait for a touch of a hardware key
       val withAgent = server.identityFile == null
+      val authTimeout = if (withAgent) settings.authTimeout else settings.connectTimeout
+      step(Status.SIGNING_IN, authTimeout)
       try {
-        session.auth().verify(if (withAgent) settings.authTimeout else settings.connectTimeout)
+        session.auth().verify(authTimeout)
       } catch (exception: SshException) {
         // A key file signs at once: a sign-in that takes this long is a server that stopped
         if (!withAgent && exception.message.orEmpty().contains("timeout", ignoreCase = true)) {
@@ -277,16 +319,17 @@ class Connections(
 
     session.addSessionListener(
         object : SessionListener {
+          @Volatile private var problem: String? = null
+
+          override fun sessionException(session: Session, throwable: Throwable) {
+            problem = reasonOf(throwable)
+          }
+
           override fun sessionClosed(closed: Session) {
             if (entry.session === closed) {
               entry.session = null
-              entry.state =
-                  ConnectionState(
-                      ConnectionState.Status.DISCONNECTED,
-                      if (entry.state.status == ConnectionState.Status.CONNECTED) {
-                        "The connection was lost"
-                      } else null,
-                  )
+              val why = problem?.let { ": $it" }.orEmpty()
+              entry.moveTo(ConnectionState(Status.LOST, "The connection was lost$why"))
             }
           }
         }
@@ -306,18 +349,24 @@ class Connections(
     return false
   }
 
-  /** Closes the session to [name], if there's one; it's opened again when it's needed. */
+  /**
+   * Closes the session to [name], if there's one, or stops it being opened; it's opened again when
+   * it's needed.
+   */
   fun disconnect(name: String) {
     val entry = entries[name] ?: return
+    entry.generation.incrementAndGet()
+    entry.abort?.invoke()
     entry.lock.withLock {
       val session = entry.session
       entry.session = null
-      entry.state = ConnectionState(ConnectionState.Status.DISCONNECTED)
+      entry.moveTo(ConnectionState(Status.DISCONNECTED))
       session?.close(false)
     }
   }
 
   override fun close() {
+    listeners.clear()
     entries.keys.forEach(::disconnect)
     client.stop()
   }

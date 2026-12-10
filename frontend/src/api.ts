@@ -1,3 +1,5 @@
+import { request } from './http.ts';
+
 /** A call of a tool the agent made, which a `tool` message with the same `id` answers. */
 export type ToolCall = {
   readonly id: string;
@@ -46,35 +48,8 @@ export type Conversation = {
 export const isBusy = (job: Job | null | undefined) =>
   job?.state === 'queued' || job?.state === 'running';
 
-/** Reads the backend's error message, if its answer has one. */
-async function errorOf(response: Response): Promise<string> {
-  try {
-    const body: unknown = await response.json();
-    if (typeof body === 'object' && body !== null && 'error' in body) {
-      return String(body.error);
-    }
-  } catch {
-    // Not the backend's JSON, e.g. the dev server's page as the backend isn't running
-  }
-  return `The backend answered ${response.status}.`;
-}
-
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api/conversations${path}`, {
-    method,
-    ...(body === undefined
-      ? {}
-      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  });
-
-  if (!response.ok) {
-    throw new Error(await errorOf(response));
-  }
-
-  return (
-    response.status === 200 || response.status === 201 ? await response.json() : undefined
-  ) as T;
-}
+const call = <T>(method: string, path: string, body?: unknown) =>
+  request<T>(method, `/conversations${path}`, body);
 
 export const listConversations = () => call<ConversationSummary[]>('GET', '');
 

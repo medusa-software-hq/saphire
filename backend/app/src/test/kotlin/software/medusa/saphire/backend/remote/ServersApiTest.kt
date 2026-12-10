@@ -5,6 +5,7 @@ import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.HttpClient
 import io.micronaut.http.client.exceptions.HttpClientResponseException
+import io.micronaut.http.client.sse.SseClient
 import java.net.URI
 import java.nio.file.Files
 import kotlin.test.Test
@@ -13,9 +14,11 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.TestInstance
+import reactor.core.publisher.Flux
 import software.medusa.saphire.backend.SaphireStarter
 import software.medusa.saphire.backend.agent.LlmSettings
 import software.medusa.saphire.backend.api.ServerView
+import software.medusa.saphire.backend.api.ServersSnapshot
 
 /** Setting up servers through Saphire's API, and connecting to one in a container. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -31,13 +34,18 @@ class ServersApiTest {
           ssh = SshSettings(agentSocket = { null }),
       )
 
-  private val client = HttpClient.create(URI.create("http://localhost:${saphire.port}").toURL())
+  private val url = URI.create("http://localhost:${saphire.port}").toURL()
+
+  private val client = HttpClient.create(url)
+
+  private val events = SseClient.create(url)
 
   private val blocking
     get() = client.toBlocking()
 
   @AfterAll
   fun stop() {
+    (events as? AutoCloseable)?.close()
     client.close()
     saphire.close()
     server.close()
@@ -77,13 +85,32 @@ class ServersApiTest {
     val bad = assertFailsWith<HttpClientResponseException> { add("Work A") }
     assertEquals(HttpStatus.BAD_REQUEST, bad.status)
 
+    // Followed as it connects, from the page's point of view
+    val statuses =
+        Flux.from(
+                events.eventStream(
+                    HttpRequest.GET<Any>("/api/servers/events"),
+                    ServersSnapshot::class.java,
+                )
+            )
+            .map { event -> event.data.servers.single { it.server.name == "work-a" } }
     val connected =
-        blocking.retrieve(
-            HttpRequest.POST("/api/servers/work-a/connect", ""),
-            ServerView::class.java,
-        )
-    assertEquals(ConnectionState.Status.CONNECTED, connected.connection.status)
-    assertNotNull(connected.server.hostKey)
+        statuses
+            .doOnSubscribe {
+              Thread.ofVirtual().start {
+                val started =
+                    client
+                        .toBlocking()
+                        .exchange<String, ServerView>(
+                            HttpRequest.POST("/api/servers/work-a/connect", ""),
+                            ServerView::class.java,
+                        )
+                assertEquals(HttpStatus.ACCEPTED, started.status)
+              }
+            }
+            .filter { it.connection.status == ConnectionState.Status.CONNECTED }
+            .blockFirst(java.time.Duration.ofSeconds(30))
+    assertNotNull(connected?.server?.hostKey)
 
     val disconnected =
         blocking.retrieve(

@@ -113,6 +113,62 @@ class RemoteServersTest {
   }
 
   @Test
+  fun `goes through each step of connecting, telling of each`() {
+    store.add(RemoteServer("steps", a.host, a.port, testUser, key.file.toString()))
+    val steps = java.util.concurrent.CopyOnWriteArrayList<ConnectionState>()
+    connections.onChange { if (it == "steps") steps += connections.state(it) }
+
+    connections.session("steps")
+    connections.disconnect("steps")
+
+    assertEquals(
+        listOf("CONNECTING", "EXCHANGING_KEYS", "SIGNING_IN", "CONNECTED", "DISCONNECTED"),
+        steps.map { it.status.name },
+    )
+    val signingIn = steps[2]
+    assertEquals(1, signingIn.attempt)
+    assertEquals(3, signingIn.attempts)
+    assertTrue(signingIn.deadline!! > signingIn.since)
+    store.delete("steps")
+  }
+
+  @Test
+  fun `stops connecting when the user cancels`() {
+    java.net.ServerSocket(0).use { silent ->
+      val held = java.util.concurrent.CopyOnWriteArrayList<java.net.Socket>()
+      val acceptor =
+          Thread.ofVirtual().start { runCatching { while (true) held += silent.accept() } }
+      store.add(
+          RemoteServer("hanging", "localhost", silent.localPort, testUser, key.file.toString())
+      )
+
+      connections.connectInBackground("hanging")
+      var waited = 0
+      while (
+          connections.state("hanging").status != ConnectionState.Status.EXCHANGING_KEYS &&
+              waited < 100
+      ) {
+        Thread.sleep(50)
+        waited++
+      }
+      assertEquals(ConnectionState.Status.EXCHANGING_KEYS, connections.state("hanging").status)
+
+      val started = System.nanoTime()
+      connections.disconnect("hanging")
+      val seconds = (System.nanoTime() - started) / 1e9
+
+      assertEquals(ConnectionState.Status.DISCONNECTED, connections.state("hanging").status)
+      assertTrue(seconds < 5, "Took $seconds s")
+      // Not tried again
+      Thread.sleep(500)
+      assertEquals(1, held.size)
+      store.delete("hanging")
+      acceptor.interrupt()
+      held.forEach { it.close() }
+    }
+  }
+
+  @Test
   fun `connects again after the connection was lost`() {
     assertEquals(0, exec("b", "true").exitStatus)
     b.dropConnections()
@@ -121,8 +177,8 @@ class RemoteServersTest {
       Thread.sleep(100)
       waited++
     }
-    assertEquals(ConnectionState.Status.DISCONNECTED, connections.state("b").status)
-    assertEquals("The connection was lost", connections.state("b").error)
+    assertEquals(ConnectionState.Status.LOST, connections.state("b").status)
+    assertTrue(connections.state("b").error!!.startsWith("The connection was lost"))
 
     assertEquals(0, exec("b", "true").exitStatus)
     assertEquals(ConnectionState.Status.CONNECTED, connections.state("b").status)
@@ -145,7 +201,8 @@ class RemoteServersTest {
 
     val failure = assertFailsWith<RemoteException> { exec("moved", "true") }
     assertContains(failure.message!!, "host key")
-    assertEquals(ConnectionState.Status.FAILED, connections.state("moved").status)
+    assertEquals(ConnectionState.Status.HOST_KEY_CHANGED, connections.state("moved").status)
+    assertEquals(failure.message, connections.state("moved").error)
 
     store.forgetHostKey("moved")
     assertEquals(0, exec("moved", "true").exitStatus)
@@ -246,9 +303,16 @@ class RemoteServersTest {
           )
       agentStore.add(RemoteServer("a", a.host, a.port, testUser))
       Connections(agentStore, SshSettings(agentSocket = { socket.toString() })).use {
+        val steps = java.util.concurrent.CopyOnWriteArrayList<ConnectionState>()
+        it.onChange { name -> steps += it.state(name) }
         assertEquals(
             "$testUser\n",
             it.exec("a", "whoami", timeout, Cancellation()).output,
+        )
+        // Waiting for the agent's signature, between signing in and being signed in
+        assertEquals(
+            listOf("SIGNING_IN", "AWAITING_SIGNATURE", "SIGNING_IN", "CONNECTED"),
+            steps.map { step -> step.status.name }.dropWhile { name -> name != "SIGNING_IN" },
         )
       }
     } finally {

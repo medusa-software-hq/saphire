@@ -7,6 +7,7 @@ import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.SocketChannel
 import java.nio.file.Path
+import java.security.PublicKey
 import org.apache.sshd.agent.SshAgent
 import org.apache.sshd.agent.SshAgentFactory
 import org.apache.sshd.agent.SshAgentServer
@@ -15,6 +16,7 @@ import org.apache.sshd.common.FactoryManager
 import org.apache.sshd.common.channel.ChannelFactory
 import org.apache.sshd.common.session.ConnectionService
 import org.apache.sshd.common.session.Session
+import org.apache.sshd.common.session.SessionContext
 import org.apache.sshd.common.util.buffer.Buffer
 import org.apache.sshd.common.util.buffer.ByteArrayBuffer
 
@@ -23,10 +25,12 @@ private const val maxAnswerLength = 256 * 1024
 
 /**
  * The ssh-agent at the Unix socket [socket], like the one `SSH_AUTH_SOCK` names, asked for keys and
- * signatures over JDK's own Unix sockets. A hardware key, like a YubiKey, asks to be touched as the
- * agent signs.
+ * signatures over JDK's own Unix sockets. [awaitingSignature] hears when Saphire starts waiting for
+ * a signature, which may take a while (a hardware key, like a YubiKey, may wait for a touch), and
+ * when the wait is over.
  */
-class UnixSocketAgent(socket: Path) : AbstractAgentProxy(null) {
+class UnixSocketAgent(socket: Path, private val awaitingSignature: (Boolean) -> Unit = {}) :
+    AbstractAgentProxy(null) {
   private val channel =
       SocketChannel.open(StandardProtocolFamily.UNIX).apply {
         connect(UnixDomainSocketAddress.of(socket))
@@ -37,6 +41,20 @@ class UnixSocketAgent(socket: Path) : AbstractAgentProxy(null) {
   override fun close() {
     super.close()
     channel.close()
+  }
+
+  override fun sign(
+      session: SessionContext?,
+      key: PublicKey,
+      algo: String?,
+      data: ByteArray?,
+  ): Map.Entry<String, ByteArray> {
+    awaitingSignature(true)
+    try {
+      return super.sign(session, key, algo, data)
+    } finally {
+      awaitingSignature(false)
+    }
   }
 
   @Synchronized
@@ -95,18 +113,20 @@ private object NoAgent : SshAgent {
 
 /**
  * Gives a session the ssh-agent at the socket [socket] names, when [usesAgent] says the session
- * signs in with it; and forwards no agent to the servers.
+ * signs in with it, telling [awaitingSignature] when the session waits for the agent's signature;
+ * and forwards no agent to the servers.
  */
 class UnixSocketAgentFactory(
     private val socket: () -> String?,
     private val usesAgent: (Session) -> Boolean,
+    private val awaitingSignature: (Session, Boolean) -> Unit = { _, _ -> },
 ) : SshAgentFactory {
   override fun getChannelForwardingFactories(manager: FactoryManager?) = emptyList<ChannelFactory>()
 
   override fun createClient(session: Session, manager: FactoryManager?): SshAgent {
     if (!usesAgent(session)) return NoAgent
     val path = socket() ?: throw IOException("No ssh-agent: SSH_AUTH_SOCK isn't set")
-    return UnixSocketAgent(Path.of(path))
+    return UnixSocketAgent(Path.of(path)) { awaitingSignature(session, it) }
   }
 
   override fun createServer(service: ConnectionService?): SshAgentServer =
