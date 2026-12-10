@@ -1,0 +1,340 @@
+package software.medusa.saphire.backend.remote
+
+import java.nio.file.Files
+import java.time.Duration
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.TestInstance
+import software.medusa.saphire.backend.agent.Cancellation
+import software.medusa.saphire.backend.agent.RemoteTools
+import software.medusa.saphire.backend.agent.Tools
+import software.medusa.saphire.backend.storage.Database
+import software.medusa.saphire.backend.storage.FileStore
+import software.medusa.saphire.backend.storage.RemoteServer
+import software.medusa.saphire.backend.storage.ServerStore
+import software.medusa.saphire.backend.storage.ToolCall
+import software.medusa.saphire.backend.storage.ToolCallFunction
+
+private val timeout: Duration = Duration.ofSeconds(30)
+
+/** Saphire's connections to two servers in containers, A and B, which can't reach each other. */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class RemoteServersTest {
+  private val key = TestKey()
+  private val a = TestServer(key)
+  private val b = TestServer(key)
+
+  private val dataSource =
+      Database.connect(Files.createTempDirectory("saphire-test").resolve("saphire.db")).also {
+        Database.migrate(it)
+      }
+
+  private val store =
+      ServerStore(dataSource).apply {
+        add(RemoteServer("a", a.host, a.port, testUser, key.file.toString()))
+        add(RemoteServer("b", b.host, b.port, testUser, key.file.toString()))
+      }
+
+  private val connections =
+      Connections(
+          store,
+          SshSettings(agentSocket = { null }, heartbeatInterval = Duration.ofSeconds(1)),
+      )
+
+  @AfterAll
+  fun stop() {
+    connections.close()
+    dataSource.close()
+    a.close()
+    b.close()
+  }
+
+  private fun exec(server: String, command: String) =
+      connections.exec(server, command, timeout, Cancellation())
+
+  private fun sync(repo: String, from: String = "a", to: String = "b") =
+      connections.gitSync(from, to, repo, Cancellation())
+
+  /** The refs of [repo] on [server], each with its object. */
+  private fun refs(server: TestServer, repo: String): Map<String, String> =
+      server
+          .run("git -C ~/work/repos/$repo for-each-ref --format='%(refname) %(objectname)'")
+          .lines()
+          .filter { it.isNotBlank() }
+          .associate { it.substringBefore(' ') to it.substringAfter(' ') }
+
+  private fun commit(server: TestServer, repo: String, branch: String, file: String) {
+    server.run(
+        "cd ~/work/repos/$repo && git switch -q $branch 2>/dev/null || git switch -q -c $branch; " +
+            "echo $file > $file && git add $file && " +
+            "git -c user.name=Dev -c user.email=dev@example.com commit -q -m $file"
+    )
+  }
+
+  @Test
+  fun `runs a command, giving its output and exit status`() {
+    val result = exec("a", "echo out; echo err >&2; whoami; exit 3")
+
+    assertEquals("out\nerr\n$testUser\n", result.output)
+    assertEquals(3, result.exitStatus)
+    assertEquals(false, result.timedOut)
+    assertEquals(ConnectionState.Status.CONNECTED, connections.state("a").status)
+    // Kept, the first time
+    assertNotNull(store.server("a")?.hostKey)
+  }
+
+  @Test
+  fun `gives a command no input, and stops it when it takes too long`() {
+    assertEquals(0, exec("a", "cat").exitStatus)
+
+    val result =
+        connections.exec("a", "echo started; sleep 30", Duration.ofSeconds(1), Cancellation())
+    assertTrue(result.timedOut)
+    assertNull(result.exitStatus)
+    assertEquals("started\n", result.output)
+  }
+
+  @Test
+  fun `keeps the start and the end of a long output`() {
+    val result = exec("a", "seq 1 100000")
+
+    assertTrue(result.output.startsWith("1\n2\n3\n"))
+    assertTrue(result.output.endsWith("99999\n100000\n"))
+    assertContains(result.output, "bytes left out")
+  }
+
+  @Test
+  fun `connects again after the connection was lost`() {
+    assertEquals(0, exec("b", "true").exitStatus)
+    b.dropConnections()
+    var waited = 0
+    while (connections.state("b").status == ConnectionState.Status.CONNECTED && waited < 100) {
+      Thread.sleep(100)
+      waited++
+    }
+    assertEquals(ConnectionState.Status.DISCONNECTED, connections.state("b").status)
+    assertEquals("The connection was lost", connections.state("b").error)
+
+    assertEquals(0, exec("b", "true").exitStatus)
+    assertEquals(ConnectionState.Status.CONNECTED, connections.state("b").status)
+  }
+
+  @Test
+  fun `refuses a server whose host key changed`() {
+    store.add(RemoteServer("moved", b.host, b.port, testUser, key.file.toString()))
+    val aKey = run {
+      exec("a", "true")
+      store.server("a")!!.hostKey!!
+    }
+    // B, though Saphire kept A's key for it
+    dataSource.connection.use {
+      it.prepareStatement("UPDATE servers SET host_key = ? WHERE name = 'moved'").apply {
+        setString(1, aKey)
+        executeUpdate()
+      }
+    }
+
+    val failure = assertFailsWith<RemoteException> { exec("moved", "true") }
+    assertContains(failure.message!!, "host key")
+    assertEquals(ConnectionState.Status.FAILED, connections.state("moved").status)
+
+    store.forgetHostKey("moved")
+    assertEquals(0, exec("moved", "true").exitStatus)
+    store.delete("moved")
+  }
+
+  @Test
+  fun `syncs a repository into the source's namespace, leaving the target's own work`() {
+    a.run("mkdir -p ~/work/repos && git init -q -b main ~/work/repos/app")
+    commit(a, "app", "main", "one")
+    commit(a, "app", "feat/x", "two")
+    a.run("cd ~/work/repos/app && git tag v1 main && git tag -a -m v2 v2 feat/x")
+
+    val first = sync("app")
+    assertEquals(
+        setOf("refs/remotes/a/main", "refs/remotes/a/feat/x", "refs/tags/v1", "refs/tags/v2"),
+        first.updated.toSet(),
+    )
+    assertTrue(first.packBytes > 0)
+    val onA = refs(a, "app")
+    val onB = refs(b, "app")
+    assertEquals(onA["refs/heads/main"], onB["refs/remotes/a/main"])
+    assertEquals(onA["refs/heads/feat/x"], onB["refs/remotes/a/feat/x"])
+    assertEquals(onA["refs/tags/v2"], onB["refs/tags/v2"])
+    b.run(
+        "cd ~/work/repos/app && git fsck --strict --no-dangling && git switch -q --detach a/feat/x"
+    )
+    assertEquals("two\n", b.run("cat ~/work/repos/app/two"))
+
+    // B's own work, and a tag of its own, stay as they are
+    commit(b, "app", "mine", "three")
+    b.run("cd ~/work/repos/app && git tag -f v1 mine")
+    val mine = refs(b, "app")["refs/heads/mine"]
+
+    assertEquals(emptyList(), sync("app").updated)
+
+    commit(a, "app", "main", "four")
+    a.run("cd ~/work/repos/app && git branch -q -D feat/x && git tag -f v1 main")
+    val second = sync("app")
+    assertEquals(listOf("refs/remotes/a/main"), second.updated)
+    assertEquals(listOf("refs/remotes/a/feat/x"), second.deleted)
+    assertEquals(listOf("refs/tags/v1"), second.keptTags)
+
+    val after = refs(b, "app")
+    assertEquals(refs(a, "app")["refs/heads/main"], after["refs/remotes/a/main"])
+    assertEquals(mine, after["refs/heads/mine"])
+    assertEquals(mine, after["refs/tags/v1"])
+    assertTrue("refs/remotes/a/feat/x" !in after)
+    b.run("cd ~/work/repos/app && git fsck --strict --no-dangling && git status --short")
+
+    // And back, into A's namespace for B
+    val back = sync("app", from = "b", to = "a")
+    assertContains(back.updated, "refs/remotes/b/mine")
+    assertEquals(mine, refs(a, "app")["refs/remotes/b/mine"])
+  }
+
+  @Test
+  fun `syncs an empty repository, and fails on one that isn't there`() {
+    a.run("mkdir -p ~/work/repos && git init -q ~/work/repos/empty")
+    assertEquals(emptyList(), sync("empty").updated)
+    b.run("git -C ~/work/repos/empty rev-parse --git-dir")
+
+    val failure = assertFailsWith<RemoteException> { sync("missing") }
+    assertContains(failure.message!!, "upload-pack")
+  }
+
+  @Test
+  fun `signs in with the ssh-agent`() {
+    val agent = runCatching { ProcessBuilder("ssh-agent", "-V").start() }.getOrNull()
+    assumeTrue(agent != null, "No ssh-agent here")
+    agent!!.waitFor()
+
+    val socket = Files.createTempDirectory("saphire-agent").resolve("agent.sock")
+    val process = ProcessBuilder("ssh-agent", "-D", "-a", socket.toString()).start()
+    try {
+      repeat(50) { if (!Files.exists(socket)) Thread.sleep(100) }
+      val add =
+          ProcessBuilder("ssh-add", key.file.toString())
+              .apply { environment()["SSH_AUTH_SOCK"] = socket.toString() }
+              .redirectErrorStream(true)
+              .start()
+      assertTrue(add.waitFor(10, TimeUnit.SECONDS) && add.exitValue() == 0)
+
+      val agentStore =
+          ServerStore(
+              Database.connect(Files.createTempDirectory("saphire-test").resolve("saphire.db"))
+                  .also { Database.migrate(it) }
+          )
+      agentStore.add(RemoteServer("a", a.host, a.port, testUser))
+      Connections(agentStore, SshSettings(agentSocket = { socket.toString() })).use {
+        assertEquals(
+            "$testUser\n",
+            it.exec("a", "whoami", timeout, Cancellation()).output,
+        )
+      }
+    } finally {
+      process.destroy()
+    }
+  }
+
+  @Test
+  fun `gives the agent the servers as tools`() {
+    val tools = Tools(FileStore(dataSource), RemoteTools(store, connections))
+    val call = { name: String, arguments: String ->
+      tools.call(UUID.randomUUID(), ToolCall("call", ToolCallFunction(name, arguments)))
+    }
+
+    val names = tools.definitions().map { it.function.name }
+    assertContains(names, "exec")
+    assertContains(names, "git_sync")
+
+    assertEquals(
+        "Exit status 0. It wrote:\n$testUser\n",
+        call("exec", """{"server":"a","command":"whoami"}"""),
+    )
+    assertContains(call("exec", """{"server":"c","command":"true"}"""), "There's no server `c`")
+    assertContains(
+        call("git_sync", """{"from":"a","to":"b","repo":"../etc"}"""),
+        "`repo` is a directory name",
+    )
+
+    a.run("mkdir -p ~/work/repos && git init -q -b main ~/work/repos/tool")
+    commit(a, "tool", "main", "one")
+    assertContains(
+        call("git_sync", """{"from":"a","to":"b","repo":"tool"}"""),
+        "Updated: refs/remotes/a/main",
+    )
+    assertEquals(
+        "`b` was up to date with `a`.",
+        call("git_sync", """{"from":"a","to":"b","repo":"tool"}"""),
+    )
+  }
+
+  @Test
+  fun `gives up soon on a server that never answers, after trying again`() {
+    java.net.ServerSocket(0).use { silent ->
+      val held = mutableListOf<java.net.Socket>()
+      val acceptor =
+          Thread.ofVirtual().start { runCatching { while (true) held += silent.accept() } }
+      store.add(
+          RemoteServer("silent", "localhost", silent.localPort, testUser, key.file.toString())
+      )
+      val quick =
+          Connections(
+              store,
+              SshSettings(agentSocket = { null }, connectTimeout = Duration.ofSeconds(1)),
+          )
+
+      val started = System.nanoTime()
+      val failure =
+          assertFailsWith<RemoteException> { quick.exec("silent", "true", timeout, Cancellation()) }
+      val seconds = (System.nanoTime() - started) / 1e9
+
+      assertContains(failure.message!!, "didn't exchange keys")
+      assertEquals(3, held.size)
+      assertTrue(seconds < 10, "Took $seconds s")
+      quick.close()
+      store.delete("silent")
+      acceptor.interrupt()
+      held.forEach { it.close() }
+    }
+  }
+
+  @Test
+  fun `says why a key file won't do`() {
+    val publicKey = Files.createTempFile("saphire-key", ".pub")
+    Files.writeString(publicKey, key.publicKey + "\n")
+    store.add(RemoteServer("pub", a.host, a.port, testUser, publicKey.toString()))
+
+    val failure = assertFailsWith<RemoteException> { exec("pub", "true") }
+    assertContains(failure.message!!, "There's no private key")
+    assertEquals(ConnectionState.Status.FAILED, connections.state("pub").status)
+    store.delete("pub")
+  }
+
+  @Test
+  fun `signs in with a key file ssh-keygen wrote`() {
+    val keygen = runCatching { ProcessBuilder("ssh-keygen", "--help").start() }.getOrNull()
+    assumeTrue(keygen != null, "No ssh-keygen here")
+    val directory = Files.createTempDirectory("saphire-keygen")
+    val file = directory.resolve("id_ed25519")
+    val made =
+        ProcessBuilder("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", file.toString()).start()
+    assertTrue(made.waitFor(10, TimeUnit.SECONDS) && made.exitValue() == 0)
+    val publicKey = Files.readString(directory.resolve("id_ed25519.pub")).trim()
+    a.run("echo '$publicKey' >> ~/.ssh/authorized_keys")
+    store.add(RemoteServer("keygen", a.host, a.port, testUser, file.toString()))
+
+    assertEquals("$testUser\n", exec("keygen", "whoami").output)
+    store.delete("keygen")
+  }
+}
