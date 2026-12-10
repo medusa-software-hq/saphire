@@ -28,14 +28,13 @@ data class JobView(
     val error: String?,
 )
 
-// With its lists even when they're empty
+// With its messages even when there are none
 @Serdeable
 @JsonInclude(JsonInclude.Include.ALWAYS)
 data class ConversationView(
     val id: UUID,
     val title: String,
     val messages: List<ChatMessage>,
-    val files: List<AgentFile>,
     val job: JobView?,
 )
 
@@ -85,7 +84,6 @@ class MessageRows(private val objectMapper: ObjectMapper = ObjectMapper.getDefau
 class ConversationStore(
     private val dataSource: DataSource,
     private val messageRows: MessageRows = MessageRows(),
-    private val fileStore: FileStore = FileStore(dataSource),
 ) {
   fun conversations(): List<ConversationSummary> =
       dataSource.connection.use { connection ->
@@ -126,13 +124,7 @@ class ConversationStore(
                 }
                 .singleOrNull()
 
-        ConversationView(
-            id,
-            title,
-            messageRows.of(connection, id),
-            fileStore.files(connection, id),
-            job,
-        )
+        ConversationView(id, title, messageRows.of(connection, id), job)
       }
 
   /** Starts a conversation with the person's first message, and a job to answer it. */

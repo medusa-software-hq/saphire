@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { type AgentFile, type Message, type ToolCall } from './api.ts';
+import { type Message, type ToolCall } from './api.ts';
 import { MarkdownText } from './Markdown.tsx';
 
 /** A tool call, named by its tool and its arguments, as briefly as they read. */
@@ -7,9 +7,7 @@ function describe(call: ToolCall): string {
   try {
     const args: unknown = JSON.parse(call.function.arguments);
     if (typeof args === 'object' && args !== null) {
-      const values = Object.entries(args)
-        .filter(([name]) => name !== 'content')
-        .map(([, value]) => String(value));
+      const values = Object.values(args).map(String);
       return `${call.function.name}(${values.join(', ')})`;
     }
   } catch {
@@ -89,21 +87,6 @@ export function Messages({
         ))}
       <div ref={end} />
     </div>
-  );
-}
-
-/** The files the agent keeps for the conversation. */
-export function Files({ files }: { readonly files: readonly AgentFile[] }) {
-  return (
-    <aside className="files">
-      <h2>Files</h2>
-      {files.map((file) => (
-        <details key={file.path} className="file">
-          <summary>{file.path}</summary>
-          <pre>{file.content}</pre>
-        </details>
-      ))}
-    </aside>
   );
 }
 

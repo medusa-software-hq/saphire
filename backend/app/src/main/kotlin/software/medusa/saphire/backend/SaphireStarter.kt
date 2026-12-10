@@ -19,7 +19,6 @@ import software.medusa.saphire.backend.remote.SshSettings
 import software.medusa.saphire.backend.remote.Workspaces
 import software.medusa.saphire.backend.storage.ConversationStore
 import software.medusa.saphire.backend.storage.Database
-import software.medusa.saphire.backend.storage.FileStore
 import software.medusa.saphire.backend.storage.JobStore
 import software.medusa.saphire.backend.storage.ServerStore
 
@@ -59,7 +58,7 @@ data object SaphireStarter {
     val serverStore = ServerStore(dataSource)
     val connections = Connections(serverStore, ssh)
     val workspaces = Workspaces(serverStore, connections)
-    val tools = Tools(FileStore(dataSource), RemoteTools(serverStore, connections))
+    val tools = Tools(RemoteTools(serverStore, connections))
     val agent = Agent(jobStore, LlmClient(llm), tools, settings)
     val runner = Runner(jobStore, agent, settings)
 
