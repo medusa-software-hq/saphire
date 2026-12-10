@@ -20,6 +20,11 @@ data class ConnectionState(
     val attempts: Int? = null,
     /** When this step gives up, in milliseconds since the epoch, while connecting. */
     val deadline: Long? = null,
+    /**
+     * Whether the ssh-agent, signing in, is signing with a security key that waits for a touch;
+     * none until it signs. Saphire knows this from the key's type, `sk-…`, alone.
+     */
+    val touchNeeded: Boolean? = null,
     /** When the connection came to this state, in milliseconds since the epoch. */
     val since: Long = System.currentTimeMillis(),
 ) {

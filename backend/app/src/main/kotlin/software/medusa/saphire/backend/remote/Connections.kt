@@ -112,6 +112,15 @@ class Connections(
       listeners.forEach { it(name) }
     }
 
+    /** Tells, as the ssh-agent is about to sign with [key], whether it waits for a touch. */
+    fun signingWith(key: PublicKey) {
+      val touch = needsTouch(key)
+      val state = state
+      if (state.status == Status.SIGNING_IN && state.touchNeeded != touch) {
+        moveTo(state.copy(touchNeeded = touch))
+      }
+    }
+
     /** Throws if the connection opened as of [generation] was cancelled since. */
     fun checkCurrent(generation: Int) {
       if (this.generation.get() != generation) throw CancelledException(name)
@@ -139,10 +148,16 @@ class Connections(
         userAuthFactories = listOf(UserAuthPublicKeyFactory.INSTANCE)
         serverKeyVerifier = { session, _, key -> verify(session, key) }
         agentFactory =
-            UnixSocketAgentFactory(settings.agentSocket) { session ->
-              val name = (session as? ClientSession)?.let(::serverOf)
-              name != null && store.server(name)?.identityFile == null
-            }
+            UnixSocketAgentFactory(
+                settings.agentSocket,
+                usesAgent = { session ->
+                  val name = (session as? ClientSession)?.let(::serverOf)
+                  name != null && store.server(name)?.identityFile == null
+                },
+                onSign = { session, key ->
+                  (session as? ClientSession)?.let(::serverOf)?.let(entries::get)?.signingWith(key)
+                },
+            )
         CoreModuleProperties.HEARTBEAT_INTERVAL.set(this, settings.heartbeatInterval)
         CoreModuleProperties.HEARTBEAT_NO_REPLY_MAX.set(this, settings.heartbeatMisses)
         CoreModuleProperties.AUTH_TIMEOUT.set(this, settings.authTimeout)

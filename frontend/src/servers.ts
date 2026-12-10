@@ -38,6 +38,11 @@ export type ConnectionState = {
   readonly attempts?: number;
   /** When this step gives up, in milliseconds since the epoch, while connecting. */
   readonly deadline?: number;
+  /**
+   * Whether the ssh-agent, signing in, is signing with a security key (an `sk-…` key) that waits
+   * for a touch; none until it signs.
+   */
+  readonly touchNeeded?: boolean;
   /** When the connection came to this state, in milliseconds since the epoch. */
   readonly since: number;
 };

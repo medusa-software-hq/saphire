@@ -109,8 +109,11 @@ function describe(view: ServerView, now: number): string {
     case 'EXCHANGING_KEYS':
       return `Checking the host key…${retry}`;
     case 'SIGNING_IN':
+      if (view.connection.touchNeeded === true) {
+        return `Touch your security key · ${minutesAndSeconds((deadline ?? now) - now)} left`;
+      }
       return view.server.identityFile === undefined
-        ? `Touch your security key · ${minutesAndSeconds((deadline ?? now) - now)} left`
+        ? `Signing in with the ssh-agent…${retry}`
         : `Signing in…${retry}`;
     case 'CONNECTED':
       return 'Connected';
@@ -126,7 +129,7 @@ function describe(view: ServerView, now: number): string {
 /** A server's connection: a dot of its color, then what it's doing, in a few words. */
 export function ConnectionStatus({ view }: { readonly view: ServerView }) {
   const { status, error } = view.connection;
-  const now = useNow(status === 'SIGNING_IN');
+  const now = useNow(view.connection.touchNeeded === true);
   const text = describe(view, now);
   return (
     <span className="connection" title={error ?? text}>

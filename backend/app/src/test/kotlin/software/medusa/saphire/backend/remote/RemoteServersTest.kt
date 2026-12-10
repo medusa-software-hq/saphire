@@ -303,9 +303,18 @@ class RemoteServersTest {
           )
       agentStore.add(RemoteServer("a", a.host, a.port, testUser))
       Connections(agentStore, SshSettings(agentSocket = { socket.toString() })).use {
+        val steps = java.util.concurrent.CopyOnWriteArrayList<ConnectionState>()
+        it.onChange { name -> steps += it.state(name) }
         assertEquals(
             "$testUser\n",
             it.exec("a", "whoami", timeout, Cancellation()).output,
+        )
+        // Told as the agent signed: an ECDSA key in the agent needs no touch
+        assertEquals(
+            listOf(null, false),
+            steps
+                .filter { step -> step.status == ConnectionState.Status.SIGNING_IN }
+                .map { step -> step.touchNeeded },
         )
       }
     } finally {
@@ -374,6 +383,20 @@ class RemoteServersTest {
       acceptor.interrupt()
       held.forEach { it.close() }
     }
+  }
+
+  @Test
+  fun `tells a security key, which waits for a touch, from other keys`() {
+    val ed25519 = org.apache.sshd.common.config.keys.KeyUtils.generateKeyPair("ssh-ed25519", 256)
+    val sk =
+        org.apache.sshd.common.config.keys.u2f.SkED25519PublicKey("ssh:", false, ed25519.public)
+    val noTouch =
+        org.apache.sshd.common.config.keys.u2f.SkED25519PublicKey("ssh:", true, ed25519.public)
+
+    assertTrue(needsTouch(sk))
+    assertEquals(false, needsTouch(noTouch))
+    assertEquals(false, needsTouch(ed25519.public))
+    assertEquals(false, needsTouch(key.keyPair.public))
   }
 
   @Test
