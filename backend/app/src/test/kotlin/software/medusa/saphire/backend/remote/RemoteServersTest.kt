@@ -278,4 +278,34 @@ class RemoteServersTest {
         call("git_sync", """{"from":"a","to":"b","repo":"tool"}"""),
     )
   }
+
+  @Test
+  fun `gives up soon on a server that never answers, after trying again`() {
+    java.net.ServerSocket(0).use { silent ->
+      val held = mutableListOf<java.net.Socket>()
+      val acceptor =
+          Thread.ofVirtual().start { runCatching { while (true) held += silent.accept() } }
+      store.add(
+          RemoteServer("silent", "localhost", silent.localPort, testUser, key.file.toString())
+      )
+      val quick =
+          Connections(
+              store,
+              SshSettings(agentSocket = { null }, connectTimeout = Duration.ofSeconds(1)),
+          )
+
+      val started = System.nanoTime()
+      val failure =
+          assertFailsWith<RemoteException> { quick.exec("silent", "true", timeout, Cancellation()) }
+      val seconds = (System.nanoTime() - started) / 1e9
+
+      assertContains(failure.message!!, "didn't exchange keys")
+      assertEquals(3, held.size)
+      assertTrue(seconds < 10, "Took $seconds s")
+      quick.close()
+      store.delete("silent")
+      acceptor.interrupt()
+      held.forEach { it.close() }
+    }
+  }
 }

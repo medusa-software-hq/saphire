@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.security.PublicKey
 import java.time.Duration
+import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -13,7 +14,9 @@ import org.apache.sshd.client.SshClient
 import org.apache.sshd.client.auth.pubkey.UserAuthPublicKeyFactory
 import org.apache.sshd.client.config.hosts.HostConfigEntryResolver
 import org.apache.sshd.client.session.ClientSession
+import org.apache.sshd.client.session.ClientSession.ClientSessionEvent
 import org.apache.sshd.common.AttributeRepository
+import org.apache.sshd.common.SshException
 import org.apache.sshd.common.config.keys.KeyUtils
 import org.apache.sshd.common.config.keys.PublicKeyEntry
 import org.apache.sshd.common.keyprovider.KeyIdentityProvider
@@ -31,7 +34,7 @@ private val logger = LoggerFactory.getLogger(Connections::class.java)
 /** Which server a session is for, kept with it from before it exchanges keys. */
 private val serverNameKey = AttributeRepository.AttributeKey<String>()
 
-private const val connectSeconds = 20L
+private const val connectSeconds = 15L
 
 private const val authMinutes = 2L
 
@@ -55,22 +58,26 @@ private fun isHangUp(exception: Throwable): Boolean {
   val reason = generateSequence(exception) { it.cause }.mapNotNull { it.message }.joinToString(" ")
   val refused = Regex("authentication|Server key did not validate|timeout", RegexOption.IGNORE_CASE)
   val closed = Regex("closed|reset|EOF|broken pipe", RegexOption.IGNORE_CASE)
-  return exception is java.io.EOFException ||
-      (closed.containsMatchIn(reason) && !refused.containsMatchIn(reason))
+  if (exception is HangUpException || exception is java.io.EOFException) return true
+  return closed.containsMatchIn(reason) && !refused.containsMatchIn(reason)
 }
 
 /** How Saphire connects to the remote servers. */
 data class SshSettings(
     /** The ssh-agent's socket, asked again at each connection; `SSH_AUTH_SOCK` by default. */
     val agentSocket: () -> String? = { System.getenv("SSH_AUTH_SOCK") },
+    /** For connecting and exchanging keys, and for signing in with a key file. */
     val connectTimeout: Duration = Duration.ofSeconds(connectSeconds),
-    /** Long enough for the user to touch a hardware key as the agent signs. */
+    /** For signing in with the agent: long enough to touch a hardware key as it signs. */
     val authTimeout: Duration = Duration.ofMinutes(authMinutes),
     /** How often a quiet connection is checked, so one that died is noticed. */
     val heartbeatInterval: Duration = Duration.ofSeconds(heartbeatSeconds),
     /** How many checks may go unanswered before the connection is taken as dead. */
     val heartbeatMisses: Int = heartbeatMissesAllowed,
 )
+
+/** The server hung up, or stopped answering, before Saphire signed in: worth trying again. */
+private class HangUpException(message: String) : IOException(message)
 
 /** A server couldn't be reached, or refused what was asked of it. */
 class RemoteException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -209,7 +216,29 @@ class Connections(
             }
         keys.forEach(session::addPublicKeyIdentity)
       }
-      session.auth().verify(settings.authTimeout)
+      // The keys are exchanged first, which takes no touch of a hardware key: a server that hangs
+      // there is noticed soon, and tried again
+      val ready =
+          session.waitFor(
+              EnumSet.of(ClientSessionEvent.WAIT_AUTH, ClientSessionEvent.CLOSED),
+              settings.connectTimeout,
+          )
+      if (ClientSessionEvent.TIMEOUT in ready) {
+        throw HangUpException(
+            "The server didn't exchange keys in ${settings.connectTimeout.seconds} s"
+        )
+      }
+      // Only the agent may wait for a touch of a hardware key
+      val withAgent = server.identityFile == null
+      try {
+        session.auth().verify(if (withAgent) settings.authTimeout else settings.connectTimeout)
+      } catch (exception: SshException) {
+        // A key file signs at once: a sign-in that takes this long is a server that stopped
+        if (!withAgent && exception.message.orEmpty().contains("timeout", ignoreCase = true)) {
+          throw HangUpException("The server stopped answering as Saphire signed in")
+        }
+        throw exception
+      }
     } catch (exception: IOException) {
       session.close(true)
       throw exception
