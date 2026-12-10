@@ -76,13 +76,17 @@ const named = (name: string) => `/${encodeURIComponent(name)}`;
 /** How long the backend may stay silent before it's taken as gone: it pings every 10 s. */
 const silenceAllowed = 25_000;
 
-/** How long to wait before following the servers again, once the backend is gone. */
+/** How long to wait before following the servers again, once the stream broke. */
 const retryDelay = 2000;
+
+/** How long the backend may stay out of reach before it's said to be gone, as it may just restart. */
+const outageGrace = 5000;
 
 /**
  * Follows the servers: [onServers] gets all of them at once, then again each time anything about
- * them changes. [onLink] tells when the backend can't be reached, and when it can again, as it's
- * tried again every few seconds. Gives the function that stops following them.
+ * them changes. [onLink] tells, once, when the backend has been out of reach for a few seconds, and
+ * once when it's back: the stream is opened again every few seconds meanwhile. Gives the function
+ * that stops following them.
  */
 export function followServers(
   onServers: (servers: readonly ServerView[]) => void,
@@ -90,38 +94,54 @@ export function followServers(
 ): () => void {
   let source: EventSource | null = null;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let outage: ReturnType<typeof setTimeout> | undefined;
+  /** Whether the page was told the backend is gone. */
+  let down = false;
   let stopped = false;
 
-  /** Starts again from the beginning, a little later, as the backend is gone. */
-  const lost = () => {
+  /** Opens the stream again a little later; says the backend is gone if it stays so. */
+  const broke = () => {
     source?.close();
     clearTimeout(watchdog);
-    onLink(false);
-    if (!stopped) {
-      watchdog = setTimeout(open, retryDelay);
+    if (stopped) {
+      return;
     }
+    if (!down && outage === undefined) {
+      outage = setTimeout(() => {
+        down = true;
+        onLink(false);
+      }, outageGrace);
+    }
+    watchdog = setTimeout(open, retryDelay);
   };
 
-  /** Takes the backend as gone unless it says something soon. */
+  /** Takes the stream as broken unless the backend says something soon. */
   const heard = () => {
     clearTimeout(watchdog);
-    watchdog = setTimeout(lost, silenceAllowed);
+    watchdog = setTimeout(broke, silenceAllowed);
+  };
+
+  const reached = () => {
+    clearTimeout(outage);
+    outage = undefined;
+    if (down) {
+      down = false;
+      onLink(true);
+    }
+    heard();
   };
 
   function open() {
     source = new EventSource('/api/servers/events');
-    source.addEventListener('open', () => {
-      onLink(true);
-      heard();
-    });
+    source.addEventListener('open', reached);
     source.addEventListener('ping', heard);
     source.addEventListener('message', (event: MessageEvent<string>) => {
       heard();
-      const snapshot = JSON.parse(event.data) as { readonly servers: readonly ServerView[] };
-      onServers(snapshot.servers);
+      const snapshot = JSON.parse(event.data) as { readonly servers?: readonly ServerView[] };
+      onServers(snapshot.servers ?? []);
     });
     // The browser tries again by itself only after some failures, so it's always done here
-    source.addEventListener('error', lost);
+    source.addEventListener('error', broke);
     heard();
   }
 
@@ -129,6 +149,7 @@ export function followServers(
   return () => {
     stopped = true;
     clearTimeout(watchdog);
+    clearTimeout(outage);
     source?.close();
   };
 }

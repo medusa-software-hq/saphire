@@ -1,5 +1,6 @@
 package software.medusa.saphire.backend.api
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import io.micronaut.serde.annotation.Serdeable
 import org.slf4j.LoggerFactory
 import reactor.core.publisher.Flux
@@ -14,8 +15,11 @@ private val logger = LoggerFactory.getLogger(ServerFeed::class.java)
 /** A server, with how Saphire's connection to it is. */
 @Serdeable data class ServerView(val server: RemoteServer, val connection: ConnectionState)
 
-/** All the servers, as they are at one moment. */
-@Serdeable data class ServersSnapshot(val servers: List<ServerView>)
+/** All the servers, as they are at one moment; none is `[]`, not left out. */
+@Serdeable
+data class ServersSnapshot(
+    @field:JsonInclude(JsonInclude.Include.ALWAYS) val servers: List<ServerView>
+)
 
 /**
  * The servers as they are, and as they change: each step of a connection, and each change to their

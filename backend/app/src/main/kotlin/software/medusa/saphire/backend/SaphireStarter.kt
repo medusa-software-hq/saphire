@@ -3,6 +3,7 @@ package software.medusa.saphire.backend
 import io.micronaut.context.ApplicationContext
 import io.micronaut.runtime.server.EmbeddedServer
 import java.nio.file.Path
+import java.time.Duration
 import software.medusa.saphire.backend.agent.Agent
 import software.medusa.saphire.backend.agent.AgentSettings
 import software.medusa.saphire.backend.agent.LlmClient
@@ -28,6 +29,9 @@ interface SaphireHandle : AutoCloseable {
   val port: Int
 }
 
+/** How often the page following the servers is pinged, so it notices a backend that's gone. */
+private const val defaultPingSeconds = 10L
+
 /** The host Saphire listens on: this machine only, as nobody signs in. */
 private const val localHost = "127.0.0.1"
 
@@ -48,6 +52,7 @@ data object SaphireStarter {
       llm: LlmSettings,
       settings: AgentSettings = AgentSettings(),
       ssh: SshSettings = SshSettings(),
+      pingInterval: Duration = Duration.ofSeconds(defaultPingSeconds),
   ): SaphireHandle {
     val dataSource = Database.connect(databasePath)
 
@@ -70,7 +75,12 @@ data object SaphireStarter {
           .singletons(
               HealthController(),
               ConversationController(ConversationStore(dataSource), runner, workspaces),
-              ServerController(serverStore, connections, ServerFeed(serverStore, connections)),
+              ServerController(
+                  serverStore,
+                  connections,
+                  ServerFeed(serverStore, connections),
+                  pingInterval,
+              ),
           )
           .properties(
               mapOf(
