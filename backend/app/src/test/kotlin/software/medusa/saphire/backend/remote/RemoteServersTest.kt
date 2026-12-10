@@ -308,4 +308,33 @@ class RemoteServersTest {
       held.forEach { it.close() }
     }
   }
+
+  @Test
+  fun `says why a key file won't do`() {
+    val publicKey = Files.createTempFile("saphire-key", ".pub")
+    Files.writeString(publicKey, key.publicKey + "\n")
+    store.add(RemoteServer("pub", a.host, a.port, testUser, publicKey.toString()))
+
+    val failure = assertFailsWith<RemoteException> { exec("pub", "true") }
+    assertContains(failure.message!!, "There's no private key")
+    assertEquals(ConnectionState.Status.FAILED, connections.state("pub").status)
+    store.delete("pub")
+  }
+
+  @Test
+  fun `signs in with a key file ssh-keygen wrote`() {
+    val keygen = runCatching { ProcessBuilder("ssh-keygen", "--help").start() }.getOrNull()
+    assumeTrue(keygen != null, "No ssh-keygen here")
+    val directory = Files.createTempDirectory("saphire-keygen")
+    val file = directory.resolve("id_ed25519")
+    val made =
+        ProcessBuilder("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", file.toString()).start()
+    assertTrue(made.waitFor(10, TimeUnit.SECONDS) && made.exitValue() == 0)
+    val publicKey = Files.readString(directory.resolve("id_ed25519.pub")).trim()
+    a.run("echo '$publicKey' >> ~/.ssh/authorized_keys")
+    store.add(RemoteServer("keygen", a.host, a.port, testUser, file.toString()))
+
+    assertEquals("$testUser\n", exec("keygen", "whoami").output)
+    store.delete("keygen")
+  }
 }

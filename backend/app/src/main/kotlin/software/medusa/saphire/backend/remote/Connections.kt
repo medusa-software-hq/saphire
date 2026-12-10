@@ -4,6 +4,8 @@ import io.micronaut.serde.annotation.Serdeable
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.GeneralSecurityException
+import java.security.KeyPair
 import java.security.PublicKey
 import java.time.Duration
 import java.util.EnumSet
@@ -140,6 +142,36 @@ class Connections(
         start()
       }
 
+  /** The key pairs in the private key file [file], or why there are none Saphire can use. */
+  private fun keysIn(file: String): List<KeyPair> {
+    val path = Path.of(file.replaceFirst(Regex("^~(?=/|$)"), System.getProperty("user.home")))
+    if (!Files.isReadable(path)) throw RemoteException("Can't read the key file `$file`")
+    val keys =
+        try {
+          Files.newInputStream(path).use {
+            SecurityUtils.loadKeyPairIdentities(null, PathResource(path), it, null)
+          }
+        } catch (exception: GeneralSecurityException) {
+          throw RemoteException(
+              "Can't read the key file `$file`: ${reasonOf(exception)}",
+              exception,
+          )
+        } catch (exception: IOException) {
+          throw RemoteException(
+              "Can't read the key file `$file`: ${reasonOf(exception)}. If it has a passphrase, " +
+                  "add it to the ssh-agent and leave the key file empty",
+              exception,
+          )
+        }
+    if (keys == null || !keys.iterator().hasNext()) {
+      throw RemoteException(
+          "There's no private key in `$file`: name the private key file, like `~/.ssh/id_ed25519`, " +
+              "not its `.pub`"
+      )
+    }
+    return keys.toList()
+  }
+
   /** The name of the server [session] is for, as it was given as it connected. */
   private fun serverOf(session: ClientSession): String? =
       session.connectionContext?.getAttribute(serverNameKey)
@@ -174,6 +206,11 @@ class Connections(
         entry.state = ConnectionState(ConnectionState.Status.FAILED, message)
         logger.warn("Connecting to {} failed", name, exception)
         throw RemoteException(message, exception)
+      } finally {
+        if (entry.state.status == ConnectionState.Status.CONNECTING) {
+          entry.state =
+              ConnectionState(ConnectionState.Status.FAILED, "Connecting failed unexpectedly")
+        }
       }
     }
   }
@@ -200,6 +237,8 @@ class Connections(
   }
 
   private fun connect(server: RemoteServer, entry: Entry): ClientSession {
+    // Read before connecting, so a key file that won't do fails at once, and isn't tried again
+    val keys = server.identityFile?.let(::keysIn).orEmpty()
     val context = AttributeRepository.ofKeyValuePair(serverNameKey, server.name)
     val session =
         client
@@ -207,15 +246,7 @@ class Connections(
             .verify(settings.connectTimeout)
             .session
     try {
-      server.identityFile?.let { file ->
-        val path = Path.of(file.replaceFirst(Regex("^~(?=/|$)"), System.getProperty("user.home")))
-        if (!Files.isReadable(path)) throw RemoteException("Can't read the key file `$file`")
-        val keys =
-            Files.newInputStream(path).use {
-              SecurityUtils.loadKeyPairIdentities(session, PathResource(path), it, null)
-            }
-        keys.forEach(session::addPublicKeyIdentity)
-      }
+      keys.forEach(session::addPublicKeyIdentity)
       // The keys are exchanged first, which takes no touch of a hardware key: a server that hangs
       // there is noticed soon, and tried again
       val ready =
