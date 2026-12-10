@@ -15,6 +15,7 @@ import {
   sendMessage,
   startConversation,
 } from './api.ts';
+import { MarkdownText } from './Markdown.tsx';
 import { type ServerView, listServers } from './servers.ts';
 import { ServerList, ServersPage } from './Servers.tsx';
 
@@ -328,7 +329,13 @@ function Messages({
         message.role === 'tool' ? null : (
           <div key={index} className="turn">
             {message.content !== undefined && (
-              <div className={`message ${message.role}`}>{message.content}</div>
+              <div className={`message ${message.role}`}>
+                {message.role === 'assistant' ? (
+                  <MarkdownText text={message.content} />
+                ) : (
+                  message.content
+                )}
+              </div>
             )}
             {message.tool_calls?.map((call) => (
               <details key={call.id} className="tool-call">
@@ -346,7 +353,9 @@ function Messages({
         (partial === '' ? (
           <div className="message assistant thinking">Thinking…</div>
         ) : (
-          <div className="message assistant">{partial}</div>
+          <div className="message assistant">
+            <MarkdownText text={partial} />
+          </div>
         ))}
       <div ref={end} />
     </div>

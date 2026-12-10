@@ -203,13 +203,23 @@ class RemoteServersTest {
   }
 
   @Test
-  fun `syncs an empty repository, and fails on one that isn't there`() {
+  fun `syncs an empty repository, and says plainly when the source has none`() {
     a.run("mkdir -p ~/work/repos && git init -q ~/work/repos/empty")
     assertEquals(emptyList(), sync("empty").updated)
     b.run("git -C ~/work/repos/empty rev-parse --git-dir")
 
     val failure = assertFailsWith<RemoteException> { sync("missing") }
-    assertContains(failure.message!!, "upload-pack")
+    assertEquals(
+        "`a` has no repository `missing`: there's nothing at `~/work/repos/missing` there. " +
+            "Clone it there first, or sync it from a server that has it",
+        failure.message,
+    )
+    // Nothing was made on the target
+    assertEquals("gone\n", b.run("test -e ~/work/repos/missing || echo gone"))
+
+    a.run("mkdir -p ~/work/repos/plain")
+    val notGit = assertFailsWith<RemoteException> { sync("plain") }
+    assertEquals("`~/work/repos/plain` on `a` is there, but isn't a Git repository", notGit.message)
   }
 
   @Test

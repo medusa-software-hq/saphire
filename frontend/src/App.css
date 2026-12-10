@@ -102,6 +102,97 @@ button {
   line-height: 1.5;
 }
 
+/* Markdown keeps its own line breaks, so only what users write is shown as written */
+.message.assistant {
+  white-space: normal;
+}
+
+.message.assistant > :first-child {
+  margin-top: 0;
+}
+
+.message.assistant > :last-child {
+  margin-bottom: 0;
+}
+
+.message.assistant :is(p, ul, ol, pre, blockquote, table) {
+  margin: 0.75rem 0;
+}
+
+.message.assistant :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.25rem 0 0.5rem;
+  line-height: 1.25;
+}
+
+.message.assistant h1 {
+  font-size: 1.4rem;
+}
+
+.message.assistant h2 {
+  font-size: 1.2rem;
+}
+
+.message.assistant :is(h3, h4, h5, h6) {
+  font-size: 1rem;
+}
+
+.message.assistant :is(ul, ol) {
+  padding-left: 1.5rem;
+}
+
+.message.assistant li + li {
+  margin-top: 0.25rem;
+}
+
+.message.assistant code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.875em;
+  padding: 0.1em 0.3em;
+  border-radius: 0.25rem;
+  background: var(--hover);
+}
+
+.message.assistant pre {
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--hover);
+  overflow-x: auto;
+}
+
+.message.assistant pre code {
+  padding: 0;
+  background: none;
+  white-space: pre;
+}
+
+.message.assistant blockquote {
+  margin-left: 0;
+  padding-left: 0.875rem;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+}
+
+.message.assistant table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+
+.message.assistant :is(th, td) {
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+
+.message.assistant a {
+  color: #3b82f6;
+}
+
+.message.assistant hr {
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
 .message.user {
   align-self: flex-end;
   max-width: 80%;
