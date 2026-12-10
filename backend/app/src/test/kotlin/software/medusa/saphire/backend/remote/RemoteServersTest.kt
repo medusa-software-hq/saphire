@@ -18,7 +18,6 @@ import software.medusa.saphire.backend.agent.Cancellation
 import software.medusa.saphire.backend.agent.RemoteTools
 import software.medusa.saphire.backend.agent.Tools
 import software.medusa.saphire.backend.storage.Database
-import software.medusa.saphire.backend.storage.FileStore
 import software.medusa.saphire.backend.storage.RemoteServer
 import software.medusa.saphire.backend.storage.ServerStore
 import software.medusa.saphire.backend.storage.ToolCall
@@ -322,9 +321,9 @@ class RemoteServersTest {
 
   @Test
   fun `gives the agent the servers as tools`() {
-    val tools = Tools(FileStore(dataSource), RemoteTools(store, connections))
+    val tools = Tools(RemoteTools(store, connections))
     val call = { name: String, arguments: String ->
-      tools.call(UUID.randomUUID(), ToolCall("call", ToolCallFunction(name, arguments)))
+      tools.call(ToolCall("call", ToolCallFunction(name, arguments)))
     }
 
     val conversation = UUID.randomUUID()

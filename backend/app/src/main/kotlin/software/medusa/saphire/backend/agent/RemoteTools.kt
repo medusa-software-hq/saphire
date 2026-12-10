@@ -119,9 +119,10 @@ class RemoteTools(private val store: ServerStore, private val connections: Conne
   private fun serverIn(arguments: Arguments, name: String): String {
     val server = arguments.string(name)
     if (store.server(server) == null) {
+      val servers = store.servers()
+      if (servers.isEmpty()) throw ToolException("There are no servers")
       throw ToolException(
-          "There's no server `$server`; there are " +
-              store.servers().joinToString(", ") { "`${it.name}`" }
+          "There's no server `$server`; there are " + servers.joinToString(", ") { "`${it.name}`" }
       )
     }
     return server

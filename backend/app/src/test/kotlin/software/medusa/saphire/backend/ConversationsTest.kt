@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -24,7 +25,6 @@ import software.medusa.saphire.backend.agent.LlmSettings
 import software.medusa.saphire.backend.agent.textAnswer
 import software.medusa.saphire.backend.agent.toolCallAnswer
 import software.medusa.saphire.backend.api.Created
-import software.medusa.saphire.backend.storage.AgentFile
 import software.medusa.saphire.backend.storage.ChatMessage
 import software.medusa.saphire.backend.storage.ConversationSummary
 import software.medusa.saphire.backend.storage.ConversationView
@@ -110,7 +110,8 @@ class ConversationsTest {
 
     val request = llm.requests.single()
     assertContains(request, "\"model\":\"test/model\"")
-    assertContains(request, """"name":"write_file"""")
+    // With no servers set up, the agent has no tools
+    assertFalse(request.contains(""""tools""""))
     assertContains(
         request,
         """[{"role":"system","content":"Be brief."},{"role":"user","content":"2 + 2?\nThanks"}]""",
@@ -125,40 +126,26 @@ class ConversationsTest {
   }
 
   @Test
-  fun `runs the tools the model calls, then asks it again`() {
-    llm.answers += toolCallAnswer("call-1", "write_file", """{"path":"a.txt","content":"Hi"}""")
-    llm.answers += toolCallAnswer("call-2", "calculate", """{"expression":"0.1 + 0.2"}""")
+  fun `answers the tools the model calls, then asks it again`() {
+    llm.answers += toolCallAnswer("call-1", "list_files", "{}")
     llm.answers += textAnswer("Done")
 
-    val conversation = awaitAnswer(start("Write a file"))
+    val conversation = awaitAnswer(start("List the files"))
 
     assertEquals("done", conversation.job?.state)
-    assertEquals(listOf(AgentFile("a.txt", "Hi")), conversation.files)
     assertEquals(
         listOf(
-            ChatMessage("user", "Write a file"),
+            ChatMessage("user", "List the files"),
             ChatMessage(
                 "assistant",
                 null,
-                listOf(
-                    ToolCall(
-                        "call-1",
-                        ToolCallFunction("write_file", """{"path":"a.txt","content":"Hi"}"""),
-                    )
-                ),
+                listOf(ToolCall("call-1", ToolCallFunction("list_files", "{}"))),
             ),
-            ChatMessage("tool", "Wrote `a.txt`.", toolCallId = "call-1"),
             ChatMessage(
-                "assistant",
-                null,
-                listOf(
-                    ToolCall(
-                        "call-2",
-                        ToolCallFunction("calculate", """{"expression":"0.1 + 0.2"}"""),
-                    )
-                ),
+                "tool",
+                "Error: There's no tool named `list_files`",
+                toolCallId = "call-1",
             ),
-            ChatMessage("tool", "0.3", toolCallId = "call-2"),
             ChatMessage("assistant", "Done"),
         ),
         conversation.messages,
@@ -167,7 +154,7 @@ class ConversationsTest {
     // The model is shown what the tools answered
     assertContains(
         llm.requests.last(),
-        """{"role":"tool","content":"0.3","tool_call_id":"call-2"}""",
+        """{"role":"tool","content":"Error: There's no tool named `list_files`","tool_call_id":"call-1"}""",
     )
   }
 

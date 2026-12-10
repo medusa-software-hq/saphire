@@ -33,14 +33,10 @@ export type Job = {
   readonly error?: string;
 };
 
-/** A file the agent keeps for a conversation. */
-export type AgentFile = { readonly path: string; readonly content: string };
-
 export type Conversation = {
   readonly id: string;
   readonly title: string;
   readonly messages: readonly Message[];
-  readonly files: readonly AgentFile[];
   /** Its latest answer, if any was asked for. */
   readonly job: Job | null;
 };

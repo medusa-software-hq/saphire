@@ -12,7 +12,7 @@ import {
   sendMessage,
   startConversation,
 } from './api.ts';
-import { Composer, Files, Messages } from './Conversation.tsx';
+import { Composer, Messages } from './Conversation.tsx';
 import { messageOf } from './http.ts';
 import { ServerList, ServersPage, useServers } from './Servers.tsx';
 import { useAct, useToasts } from './Toasts.tsx';
@@ -24,8 +24,8 @@ const followInterval = 500;
 const listInterval = 3000;
 
 /**
- * Chats with the agent, which Saphire's backend runs. The backend keeps the conversations, and the
- * files the agent writes for each; this page reads them again while an answer is written.
+ * Chats with the agent, which Saphire's backend runs. The backend keeps the conversations; this page
+ * reads them again while an answer is written.
  */
 export function App() {
   const [summaries, setSummaries] = useState<readonly ConversationSummary[]>([]);
@@ -154,9 +154,7 @@ export function App() {
   const answered = lastMessage?.role === 'assistant' && lastMessage.tool_calls === undefined;
 
   return (
-    <div
-      className={`app${!showServers && active !== null && active.files.length > 0 ? ' with-files' : ''}`}
-    >
+    <div className="app">
       <aside className="sidebar">
         <h1 className="brand">Saphire</h1>
         <button
@@ -230,7 +228,6 @@ export function App() {
           />
         </main>
       )}
-      {!showServers && active !== null && active.files.length > 0 && <Files files={active.files} />}
     </div>
   );
 }

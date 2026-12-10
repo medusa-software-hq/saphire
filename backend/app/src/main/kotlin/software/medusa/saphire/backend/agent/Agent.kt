@@ -60,7 +60,7 @@ class Agent(
       if (pending.isNotEmpty()) {
         for (call in pending) {
           cancellation.throwIfCancelled()
-          val result = tools.call(job.conversationId, call, cancellation)
+          val result = tools.call(call, cancellation)
           save(job, ChatMessage("tool", result, toolCallId = call.id))
         }
         continue

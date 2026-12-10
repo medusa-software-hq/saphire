@@ -23,7 +23,7 @@ The backend is one process, with one SQLite database:
 - The **API** keeps the conversations. When a message comes, it saves it with a job to answer it, and wakes the runner.
 - The **runner** runs the agent on the queued jobs, a few at a time, on virtual threads: it asks the model, runs the tools the model calls, and asks again until the model answers without calling any. It saves every step as it goes, and the answer being written every 300 ms, so the browser follows the answer by reading the conversation again. Stopping an answer stops the agent at once. Jobs cut short as Saphire stopped are carried on from their last saved step as it starts again.
 
-The agent's tools are its own, besides those on the remote servers below: files kept for each conversation, which it can list, read, write and delete, and which the page shows beside the conversation; and a calculator.
+The agent's only tools are `exec` and `git_sync`, on the remote servers below. With no servers set up, it has none, and only answers.
 
 The model is DeepSeek V4 Flash through OpenRouter by default.
 
