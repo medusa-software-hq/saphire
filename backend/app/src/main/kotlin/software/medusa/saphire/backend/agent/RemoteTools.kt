@@ -10,6 +10,7 @@ import software.medusa.saphire.backend.remote.repoNamePattern
 import software.medusa.saphire.backend.remote.reposDirectory
 import software.medusa.saphire.backend.remote.sessionDirectory
 import software.medusa.saphire.backend.storage.ServerStore
+import software.medusa.saphire.backend.storage.SyncStore
 
 private const val defaultExecSeconds = 600L
 
@@ -20,7 +21,11 @@ private const val maxExecSeconds = 3 * 60 * 60L
  * syncing a repository's Git objects from one to another. The agent can reach no other machine
  * through them, this one included.
  */
-class RemoteTools(private val store: ServerStore, private val connections: Connections) {
+class RemoteTools(
+    private val store: ServerStore,
+    private val connections: Connections,
+    private val syncs: SyncStore,
+) {
   /** The tools, as the model is told of them in conversation [conversationId]. */
   fun definitions(conversationId: UUID): List<ToolDefinition> {
     val servers = store.servers()
@@ -158,6 +163,8 @@ class RemoteTools(private val store: ServerStore, private val connections: Conne
     if (from == to) throw ToolException("`from` and `to` are the same server")
 
     val result = connections.gitSync(from, to, repo, cancellation)
+    // Only a sync that took every ref is one `to` is up to date by
+    if (result.refused.isEmpty()) syncs.record(to, repo, from)
     return buildString {
       if (result.updated.isEmpty() && result.deleted.isEmpty() && result.refused.isEmpty()) {
         append("`$to` was up to date with `$from`.")

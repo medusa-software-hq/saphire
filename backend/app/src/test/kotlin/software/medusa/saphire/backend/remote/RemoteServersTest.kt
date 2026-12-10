@@ -20,6 +20,7 @@ import software.medusa.saphire.backend.agent.Tools
 import software.medusa.saphire.backend.storage.Database
 import software.medusa.saphire.backend.storage.RemoteServer
 import software.medusa.saphire.backend.storage.ServerStore
+import software.medusa.saphire.backend.storage.SyncStore
 import software.medusa.saphire.backend.storage.ToolCall
 import software.medusa.saphire.backend.storage.ToolCallFunction
 
@@ -42,6 +43,8 @@ class RemoteServersTest {
         add(RemoteServer("a", a.host, a.port, testUser, key.file.toString()))
         add(RemoteServer("b", b.host, b.port, testUser, key.file.toString()))
       }
+
+  private val syncs = SyncStore(dataSource)
 
   private val connections =
       Connections(
@@ -321,7 +324,7 @@ class RemoteServersTest {
 
   @Test
   fun `gives the agent the servers as tools`() {
-    val tools = Tools(RemoteTools(store, connections))
+    val tools = Tools(RemoteTools(store, connections, syncs))
     val call = { name: String, arguments: String ->
       tools.call(ToolCall("call", ToolCallFunction(name, arguments)))
     }
@@ -356,6 +359,41 @@ class RemoteServersTest {
         "`b` was up to date with `a`.",
         call("git_sync", """{"from":"a","to":"b","repo":"tool"}"""),
     )
+    // Kept, as the sync leaves no mark of its time on `b`
+    assertEquals(listOf("a"), syncs.syncsTo("b")["tool"]?.map { it.source })
+    assertNull(syncs.syncsTo("a")["tool"])
+  }
+
+  @Test
+  fun `lists the repositories on a server it's connected to, and on no other`() {
+    b.run(
+        "mkdir -p ~/work/repos/not-a-repo && cd ~/work/repos && git init -q -b main listed && " +
+            "git init -q --bare -b main listed-bare.git"
+    )
+    commit(b, "listed", "main", "one")
+    commit(b, "listed", "feature", "two")
+    b.run("git -C ~/work/repos/listed fetch -q . main:refs/heads/fetched")
+
+    connections.disconnect("b")
+    assertNull(connections.listRepos("b"))
+    assertEquals(ConnectionState.Status.DISCONNECTED, connections.state("b").status)
+
+    exec("b", "true")
+    val listing = assertNotNull(connections.listRepos("b"))
+    assertContains(listing.otherDirectories, "not-a-repo")
+
+    val listed = listing.repos.single { it.name == "listed" }
+    assertEquals("feature", listed.branch)
+    assertEquals(b.run("git -C ~/work/repos/listed rev-parse --short HEAD").trim(), listed.commit)
+    assertEquals(3, listed.branches)
+    assertEquals(false, listed.bare)
+    assertTrue(listed.sizeBytes > 0)
+    val now = System.currentTimeMillis()
+    assertTrue(assertNotNull(listed.fetchedAt) in now - 60_000..now + 60_000)
+    assertTrue(assertNotNull(listed.committedAt) in now - 60_000..now + 60_000)
+
+    val bare = listing.repos.single { it.name == "listed-bare.git" }
+    assertEquals(Repo("listed-bare.git", true, "main", null, null, 0, 0, null), bare)
   }
 
   @Test
@@ -369,6 +407,8 @@ class RemoteServersTest {
     }
     a.run("git -C ~/work/sessions/$conversation/trees switch -q -c mine")
 
+    // Only a server Saphire is connected to is cleaned up
+    exec("a", "true")
     Workspaces(store, connections).remove("a", conversation)
 
     assertEquals("gone\n", a.run("test -e ~/work/sessions/$conversation || echo gone"))

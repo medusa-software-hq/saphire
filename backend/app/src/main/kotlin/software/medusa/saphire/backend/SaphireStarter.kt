@@ -13,6 +13,7 @@ import software.medusa.saphire.backend.agent.Runner
 import software.medusa.saphire.backend.agent.Tools
 import software.medusa.saphire.backend.api.ConversationController
 import software.medusa.saphire.backend.api.HealthController
+import software.medusa.saphire.backend.api.RepoController
 import software.medusa.saphire.backend.api.ServerController
 import software.medusa.saphire.backend.api.ServerFeed
 import software.medusa.saphire.backend.remote.Connections
@@ -22,6 +23,7 @@ import software.medusa.saphire.backend.storage.ConversationStore
 import software.medusa.saphire.backend.storage.Database
 import software.medusa.saphire.backend.storage.JobStore
 import software.medusa.saphire.backend.storage.ServerStore
+import software.medusa.saphire.backend.storage.SyncStore
 
 /** Saphire, running; closing it stops it, giving back the jobs it was running. */
 interface SaphireHandle : AutoCloseable {
@@ -61,9 +63,10 @@ data object SaphireStarter {
 
     val jobStore = JobStore(dataSource)
     val serverStore = ServerStore(dataSource)
+    val syncStore = SyncStore(dataSource)
     val connections = Connections(serverStore, ssh)
     val workspaces = Workspaces(serverStore, connections)
-    val tools = Tools(RemoteTools(serverStore, connections))
+    val tools = Tools(RemoteTools(serverStore, connections, syncStore))
     val agent = Agent(jobStore, LlmClient(llm), tools, settings)
     val runner = Runner(jobStore, agent, settings)
 
@@ -81,6 +84,7 @@ data object SaphireStarter {
                   ServerFeed(serverStore, connections),
                   pingInterval,
               ),
+              RepoController(serverStore, connections, syncStore),
           )
           .properties(
               mapOf(

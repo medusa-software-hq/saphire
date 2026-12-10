@@ -34,15 +34,13 @@ class Workspaces(private val store: ServerStore, private val connections: Connec
    * no key asked to sign, for it. Their commits and branches stay in the repositories.
    */
   fun removeLater(conversationId: UUID) {
-    val connected =
-        store
-            .servers()
-            .map { it.name }
-            .filter { connections.state(it).status == ConnectionState.Status.CONNECTED }
-    for (server in connected) threads.execute { remove(server, conversationId) }
+    for (server in store.servers()) threads.execute { remove(server.name, conversationId) }
   }
 
-  /** Removes [conversationId]'s working trees from [server], and Git's records of them. */
+  /**
+   * Removes [conversationId]'s working trees from [server], and Git's records of them, if Saphire
+   * is connected to it.
+   */
   fun remove(server: String, conversationId: UUID) {
     // Every repository forgets the worktrees whose directories are gone, so its branches they had
     // checked out are free again
@@ -51,7 +49,8 @@ class Workspaces(private val store: ServerStore, private val connections: Connec
             "for repo in $reposDirectory/*/; do " +
             "if [ -d \"${'$'}repo\" ]; then git -C \"${'$'}repo\" worktree prune; fi; done"
     try {
-      val result = connections.exec(server, command, removeTimeout, Cancellation())
+      val result =
+          connections.execIfConnected(server, command, removeTimeout, Cancellation()) ?: return
       if (result.exitStatus != 0) {
         logger.warn(
             "Removing conversation {}'s working trees on {} failed: {}",

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.TestInstance
 import reactor.core.publisher.Flux
 import software.medusa.saphire.backend.SaphireStarter
 import software.medusa.saphire.backend.agent.LlmSettings
+import software.medusa.saphire.backend.api.ServerRepos
 import software.medusa.saphire.backend.api.ServerView
 import software.medusa.saphire.backend.api.ServersSnapshot
 
@@ -74,6 +75,9 @@ class ServersApiTest {
           ServerView::class.java,
       )
 
+  private fun connectionOf(name: String) =
+      list().single { it.server.name == name }.connection.status
+
   @Test
   fun `sets up servers, one of them the primary, and connects to one`() {
     assertEquals(true, add("work-a").server.primary)
@@ -112,6 +116,21 @@ class ServersApiTest {
             .filter { it.connection.status == ConnectionState.Status.CONNECTED }
             .blockFirst(java.time.Duration.ofSeconds(30))
     assertNotNull(connected?.server?.hostKey)
+
+    // Only the connected server is listed; the others are left as they are, not connected
+    server.run("mkdir -p ~/work/repos && git init -q ~/work/repos/app")
+    val repos =
+        blocking.retrieve(
+            HttpRequest.GET<Any>("/api/repos"),
+            Argument.listOf(ServerRepos::class.java),
+        )
+    assertEquals(listOf("work-c", "work-a", "work-b"), repos.map { it.server })
+    val onA = repos.single { it.server == "work-a" }
+    assertEquals(true, onA.connected)
+    assertEquals(listOf("app"), onA.repos?.map { it.repo.name })
+    val onC = repos.single { it.server == "work-c" }
+    assertEquals(ServerRepos("work-c", connected = false), onC)
+    assertEquals(ConnectionState.Status.DISCONNECTED, connectionOf("work-c"))
 
     val disconnected =
         blocking.retrieve(
