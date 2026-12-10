@@ -8,7 +8,6 @@ import software.medusa.saphire.backend.agent.Agent
 import software.medusa.saphire.backend.agent.AgentSettings
 import software.medusa.saphire.backend.agent.LlmClient
 import software.medusa.saphire.backend.agent.LlmSettings
-import software.medusa.saphire.backend.agent.RemoteTools
 import software.medusa.saphire.backend.agent.Runner
 import software.medusa.saphire.backend.agent.Tools
 import software.medusa.saphire.backend.api.ConversationController
@@ -66,7 +65,7 @@ data object SaphireStarter {
     val syncStore = SyncStore(dataSource)
     val connections = Connections(serverStore, ssh)
     val workspaces = Workspaces(serverStore, connections)
-    val tools = Tools(RemoteTools(serverStore, connections, syncStore))
+    val tools = Tools(serverStore, connections, syncStore)
     val agent = Agent(jobStore, LlmClient(llm), tools, settings)
     val runner = Runner(jobStore, agent, settings)
 
