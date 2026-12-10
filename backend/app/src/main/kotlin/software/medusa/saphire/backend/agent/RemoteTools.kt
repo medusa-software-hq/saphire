@@ -9,7 +9,6 @@ import software.medusa.saphire.backend.remote.gitSync
 import software.medusa.saphire.backend.remote.repoNamePattern
 import software.medusa.saphire.backend.remote.reposDirectory
 import software.medusa.saphire.backend.remote.sessionDirectory
-import software.medusa.saphire.backend.storage.ServerStore
 import software.medusa.saphire.backend.storage.SyncStore
 
 private const val defaultExecSeconds = 600L
@@ -22,31 +21,17 @@ private const val maxExecSeconds = 3 * 60 * 60L
  * through them, this one included.
  */
 class RemoteTools(
-    private val store: ServerStore,
+    private val servers: ServerChoice,
     private val connections: Connections,
     private val syncs: SyncStore,
 ) {
   /** The tools, as the model is told of them in conversation [conversationId]. */
   fun definitions(conversationId: UUID): List<ToolDefinition> {
-    val servers = store.servers()
-    if (servers.isEmpty()) return emptyList()
-    val names =
-        servers.joinToString(", ") { if (it.primary) "`${it.name}` (primary)" else "`${it.name}`" }
-    val serverProperty = { what: String ->
-      mapOf("type" to "string", "enum" to servers.map { it.name }, "description" to what)
-    }
     val session = sessionDirectory(conversationId)
-    return listOf(
-        execDefinition(names, session, serverProperty),
-        syncDefinition(session, serverProperty),
-    )
+    return listOf(execDefinition(servers.names(), session), syncDefinition(session))
   }
 
-  private fun execDefinition(
-      names: String,
-      session: String,
-      serverProperty: (String) -> Map<String, Any>,
-  ) =
+  private fun execDefinition(names: String, session: String) =
       ToolDefinition(
           ToolFunction(
               "exec",
@@ -60,23 +45,22 @@ class RemoteTools(
                   "conversation's own Git worktrees, in `$session/`, made as you first need " +
                   "them, e.g. `git -C $reposDirectory/<repo> worktree add --detach " +
                   "$session/<repo> main`. Git checks a branch out in one worktree at most, so " +
-                  "stay detached, or make a branch of your own to commit on.",
+                  "stay detached, or make a branch of your own to commit on. To read a file, " +
+                  "or a directory, write one or change part of one, use `read`, `write` and " +
+                  "`edit`: they need no shell.",
               objectOf(
-                  "server" to serverProperty("The server to run it on"),
-                  "command" to mapOf("type" to "string", "description" to "The command"),
+                  "server" to servers.property("The server to run it on"),
+                  "command" to stringProperty("The command"),
                   "timeout_seconds" to
-                      mapOf(
-                          "type" to "integer",
-                          "description" to
-                              "When to stop it; $defaultExecSeconds by default, at most " +
-                                  "$maxExecSeconds",
+                      integerProperty(
+                          "When to stop it; $defaultExecSeconds by default, at most $maxExecSeconds"
                       ),
                   required = listOf("server", "command"),
               ),
           )
       )
 
-  private fun syncDefinition(session: String, serverProperty: (String) -> Map<String, Any>) =
+  private fun syncDefinition(session: String) =
       ToolDefinition(
           ToolFunction(
               "git_sync",
@@ -89,24 +73,12 @@ class RemoteTools(
                   "`from` first: uncommitted work, and commits on no branch, aren't copied. A " +
                   "repository missing on `to` is made.",
               objectOf(
-                  "from" to serverProperty("The server to copy from; usually the primary"),
-                  "to" to serverProperty("The server to copy to"),
-                  "repo" to
-                      mapOf(
-                          "type" to "string",
-                          "description" to "The repository's directory name in `$reposDirectory/`",
-                      ),
+                  "from" to servers.property("The server to copy from; usually the primary"),
+                  "to" to servers.property("The server to copy to"),
+                  "repo" to stringProperty("The repository's directory name in `$reposDirectory/`"),
                   required = listOf("from", "to", "repo"),
               ),
           )
-      )
-
-  private fun objectOf(vararg properties: Pair<String, Map<String, Any>>, required: List<String>) =
-      mapOf(
-          "type" to "object",
-          "properties" to properties.toMap(),
-          "required" to required,
-          "additionalProperties" to false,
       )
 
   /** Runs [name] if it's one of these tools; none if it isn't. */
@@ -121,20 +93,8 @@ class RemoteTools(
         throw ToolException(exception.message ?: "The server failed", exception)
       }
 
-  private fun serverIn(arguments: Arguments, name: String): String {
-    val server = arguments.string(name)
-    if (store.server(server) == null) {
-      val servers = store.servers()
-      if (servers.isEmpty()) throw ToolException("There are no servers")
-      throw ToolException(
-          "There's no server `$server`; there are " + servers.joinToString(", ") { "`${it.name}`" }
-      )
-    }
-    return server
-  }
-
   private fun exec(arguments: Arguments, cancellation: Cancellation): String {
-    val server = serverIn(arguments, "server")
+    val server = servers.of(arguments)
     val command = arguments.string("command")
     if (command.isBlank()) throw ToolException("The command is empty")
     val seconds = arguments.long("timeout_seconds") ?: defaultExecSeconds
@@ -154,8 +114,8 @@ class RemoteTools(
   }
 
   private fun gitSync(arguments: Arguments, cancellation: Cancellation): String {
-    val from = serverIn(arguments, "from")
-    val to = serverIn(arguments, "to")
+    val from = servers.of(arguments, "from")
+    val to = servers.of(arguments, "to")
     val repo = arguments.string("repo")
     if (!repoNamePattern.matches(repo)) {
       throw ToolException("`repo` is a directory name in `$reposDirectory/`, like `my-app`")

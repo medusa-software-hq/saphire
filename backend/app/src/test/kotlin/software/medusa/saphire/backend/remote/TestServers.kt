@@ -92,6 +92,13 @@ class TestServer(key: TestKey) : AutoCloseable {
     return result.stdout
   }
 
+  /** Runs [command] as root, failing unless it ends well; gives its output. */
+  fun runAsRoot(command: String): String {
+    val result = container.execInContainer("sh", "-c", command)
+    check(result.exitCode == 0) { "`$command` failed: ${result.stderr}" }
+    return result.stdout
+  }
+
   /** Stops its SSH server's connections, as a network that failed would. */
   fun dropConnections() {
     container.execInContainer("sh", "-c", "pkill -f 'sshd-session|sshd: $testUser' || true")

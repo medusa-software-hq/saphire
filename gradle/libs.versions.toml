@@ -14,6 +14,7 @@ testcontainers = "2.0.5"
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 eddsa = { module = "net.i2p.crypto:eddsa", version.ref = "eddsa" }
 sshd-core = { module = "org.apache.sshd:sshd-core", version.ref = "sshd" }
+sshd-sftp = { module = "org.apache.sshd:sshd-sftp", version.ref = "sshd" }
 testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 

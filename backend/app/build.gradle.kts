@@ -19,6 +19,8 @@ dependencies {
   implementation(libs.sqlite.jdbc)
   // SSH to the remote servers, in this process; Ed25519 keys need EdDSA
   implementation(libs.sshd.core)
+  // Reading and writing the servers' files, over the same sessions
+  implementation(libs.sshd.sftp)
   runtimeOnly(libs.eddsa)
   runtimeOnly("ch.qos.logback:logback-classic")
 

@@ -15,7 +15,6 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.TestInstance
 import software.medusa.saphire.backend.agent.Cancellation
-import software.medusa.saphire.backend.agent.RemoteTools
 import software.medusa.saphire.backend.agent.Tools
 import software.medusa.saphire.backend.storage.Database
 import software.medusa.saphire.backend.storage.RemoteServer
@@ -324,7 +323,7 @@ class RemoteServersTest {
 
   @Test
   fun `gives the agent the servers as tools`() {
-    val tools = Tools(RemoteTools(store, connections, syncs))
+    val tools = Tools(store, connections, syncs)
     val call = { name: String, arguments: String ->
       tools.call(ToolCall("call", ToolCallFunction(name, arguments)))
     }
