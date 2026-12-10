@@ -16,6 +16,7 @@ import software.medusa.saphire.backend.api.ServerController
 import software.medusa.saphire.backend.api.ServerFeed
 import software.medusa.saphire.backend.remote.Connections
 import software.medusa.saphire.backend.remote.SshSettings
+import software.medusa.saphire.backend.remote.Workspaces
 import software.medusa.saphire.backend.storage.ConversationStore
 import software.medusa.saphire.backend.storage.Database
 import software.medusa.saphire.backend.storage.FileStore
@@ -57,6 +58,7 @@ data object SaphireStarter {
     val jobStore = JobStore(dataSource)
     val serverStore = ServerStore(dataSource)
     val connections = Connections(serverStore, ssh)
+    val workspaces = Workspaces(serverStore, connections)
     val tools = Tools(FileStore(dataSource), RemoteTools(serverStore, connections))
     val agent = Agent(jobStore, LlmClient(llm), tools, settings)
     val runner = Runner(jobStore, agent, settings)
@@ -68,7 +70,7 @@ data object SaphireStarter {
           .eagerInitSingletons(true)
           .singletons(
               HealthController(),
-              ConversationController(ConversationStore(dataSource), runner),
+              ConversationController(ConversationStore(dataSource), runner, workspaces),
               ServerController(serverStore, connections, ServerFeed(serverStore, connections)),
           )
           .properties(
@@ -81,6 +83,7 @@ data object SaphireStarter {
           .start()
     }
         .onFailure {
+          workspaces.close()
           connections.close()
           dataSource.close()
         }
@@ -93,6 +96,7 @@ data object SaphireStarter {
         .onFailure {
           runner.close()
           context.close()
+          workspaces.close()
           connections.close()
           dataSource.close()
         }
@@ -105,6 +109,7 @@ data object SaphireStarter {
         server.close()
         context.close()
         runner.close()
+        workspaces.close()
         connections.close()
         dataSource.close()
       }

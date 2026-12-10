@@ -12,6 +12,7 @@ import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.serde.annotation.Serdeable
 import java.util.UUID
 import software.medusa.saphire.backend.agent.Runner
+import software.medusa.saphire.backend.remote.Workspaces
 import software.medusa.saphire.backend.storage.ConversationStore
 import software.medusa.saphire.backend.storage.ConversationSummary
 
@@ -34,11 +35,16 @@ private fun titleOf(content: String): String {
 
 /**
  * The conversations with the agent. Sending a message queues a job, which the runner answers; the
- * browser reads the conversation again to follow the answer as it's written.
+ * browser reads the conversation again to follow the answer as it's written. Deleting one removes
+ * its working trees on the servers too.
  */
 @Controller("/api/conversations")
 @ExecuteOn(TaskExecutors.BLOCKING)
-class ConversationController(private val store: ConversationStore, private val runner: Runner) {
+class ConversationController(
+    private val store: ConversationStore,
+    private val runner: Runner,
+    private val workspaces: Workspaces,
+) {
   @Get fun list(): List<ConversationSummary> = store.conversations()
 
   @Post
@@ -81,6 +87,7 @@ class ConversationController(private val store: ConversationStore, private val r
   fun delete(id: UUID): HttpResponse<*> =
       if (store.delete(id)) {
         runner.stop(id)
+        workspaces.removeLater(id)
         HttpResponse.noContent<Any>()
       } else {
         HttpResponse.notFound(ApiError("There's no such conversation"))

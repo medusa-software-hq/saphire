@@ -59,8 +59,12 @@ class Tools(
     private val remote: RemoteTools? = null,
     private val objectMapper: ObjectMapper = ObjectMapper.getDefault(),
 ) {
-  /** The tools, as the model is told of them; the remote ones name the servers there are now. */
-  fun definitions(): List<ToolDefinition> = localDefinitions + remote?.definitions().orEmpty()
+  /**
+   * The tools, as the model is told of them in conversation [conversationId]; the remote ones name
+   * the servers there are now.
+   */
+  fun definitions(conversationId: UUID): List<ToolDefinition> =
+      localDefinitions + remote?.definitions(conversationId).orEmpty()
 
   private val localDefinitions =
       listOf(
