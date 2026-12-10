@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.TestInstance
 import reactor.core.publisher.Flux
@@ -121,5 +122,39 @@ class ServersApiTest {
 
     blocking.exchange<Any, Any>(HttpRequest.DELETE("/api/servers/work-b"))
     assertEquals(listOf("work-c", "work-a"), list().map { it.server.name })
+  }
+
+  @Test
+  fun `follows the servers as events, pinged between them`() {
+    val quiet =
+        SaphireStarter.start(
+            0,
+            Files.createTempDirectory("saphire-test").resolve("saphire.db"),
+            LlmSettings(apiKey = { null }),
+            ssh = SshSettings(agentSocket = { null }),
+            pingInterval = java.time.Duration.ofMillis(200),
+        )
+    try {
+      val lines =
+          java.net.http.HttpClient.newHttpClient()
+              .send(
+                  java.net.http.HttpRequest.newBuilder(
+                          URI.create("http://localhost:${quiet.port}/api/servers/events")
+                      )
+                      .build(),
+                  java.net.http.HttpResponse.BodyHandlers.ofLines(),
+              )
+              .body()
+              .iterator()
+      val read = generateSequence { if (lines.hasNext()) lines.next() else null }.take(8).toList()
+
+      // No servers is still a list, and a ping has data, as the browser drops events without
+      assertEquals("data: {\"servers\":[]}", read[0])
+      val ping = read.indexOf("event: ping")
+      assertTrue(ping >= 0, "No ping in $read")
+      assertTrue(read[ping + 1].startsWith("data: "), "A ping without data in $read")
+    } finally {
+      quiet.close()
+    }
   }
 }

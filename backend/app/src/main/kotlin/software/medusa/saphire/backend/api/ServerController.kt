@@ -42,8 +42,6 @@ private const val defaultSshPort = 22
 
 private const val maxPort = 65535
 
-private val pingInterval: Duration = Duration.ofSeconds(10)
-
 private fun notFound() = HttpResponse.notFound(ApiError("There's no such server"))
 
 private fun problemWith(settings: ServerSettings): String? =
@@ -69,6 +67,8 @@ class ServerController(
     private val store: ServerStore,
     private val connections: Connections,
     private val feed: ServerFeed,
+    /** How often [events] pings, so the page knows the backend is there. */
+    private val pingInterval: Duration,
 ) {
   @Get fun list(): List<ServerView> = feed.servers()
 
@@ -81,7 +81,8 @@ class ServerController(
   fun events(): Publisher<Event<*>> =
       Flux.merge(
           feed.updates().map { Event.of(it) },
-          Flux.interval(pingInterval).map { Event.of("").name("ping") },
+          // With data, as the browser drops an event that has none
+          Flux.interval(pingInterval).map { Event.of(System.currentTimeMillis()).name("ping") },
       )
 
   @Post
