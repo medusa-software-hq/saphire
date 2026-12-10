@@ -1,0 +1,16 @@
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:recommended', 'group:allNonMajor'],
+  // Yarn installs nothing younger by default
+  minimumReleaseAge: '1 day',
+  customManagers: [
+    {
+      // Which the Micronaut plugin reads, so Renovate's Gradle support doesn't see it
+      customType: 'regex',
+      managerFilePatterns: ['/^gradle\\.properties$/'],
+      matchStrings: ['micronautVersion=(?<currentValue>\\S+)'],
+      depNameTemplate: 'io.micronaut.platform:micronaut-platform',
+      datasourceTemplate: 'maven',
+    },
+  ],
+}

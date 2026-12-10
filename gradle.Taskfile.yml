@@ -1,0 +1,31 @@
+version: '3'
+
+# noinspection YAMLSchemaValidation
+.kotlinSources: &kotlinSources
+  - '**/*.kt'
+  - '**/*.kts'
+
+tasks:
+  build:
+    desc: Build and check every JVM module
+    sources: *kotlinSources
+    cmds:
+      - ./gradlew build
+
+  checkFormatting:
+    desc: Check Kotlin formatting across every module
+    sources: *kotlinSources
+    cmds:
+      - ./gradlew ktfmtCheck
+
+  fixFormatting:
+    desc: Fix Kotlin formatting across every module
+    sources: *kotlinSources
+    cmds:
+      - ./gradlew ktfmtFormat
+
+  run:
+    desc: Run Saphire's backend on port 8080, keeping its data in ~/.saphire
+    interactive: true
+    cmds:
+      - ./gradlew :backend:app:run --console=plain
