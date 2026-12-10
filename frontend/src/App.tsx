@@ -15,12 +15,17 @@ import {
   sendMessage,
   startConversation,
 } from './api.ts';
+import { type ServerView, listServers } from './servers.ts';
+import { ServerList, ServersPage } from './Servers.tsx';
 
 /** How often a conversation being answered is read again, to follow the answer. */
 const followInterval = 500;
 
 /** How often the list is read again while any of its conversations is being answered. */
 const listInterval = 3000;
+
+/** How often the servers' connections are read again, to show one that was lost. */
+const serversInterval = 3000;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -33,6 +38,22 @@ export function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [active, setActive] = useState<Conversation | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [servers, setServers] = useState<readonly ServerView[]>([]);
+  const [showServers, setShowServers] = useState(false);
+
+  const refreshServers = useCallback(async () => {
+    try {
+      setServers(await listServers());
+    } catch (error) {
+      setFailure(messageOf(error));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshServers();
+    const timer = setInterval(() => void refreshServers(), serversInterval);
+    return () => clearInterval(timer);
+  }, [refreshServers]);
 
   const refreshList = useCallback(async () => {
     try {
@@ -94,13 +115,23 @@ export function App() {
     return () => clearInterval(timer);
   }, [anyBusy, refreshList]);
 
+  /** Runs [action], showing why it failed if it did; tells whether it went well. */
   const act = async (action: () => Promise<unknown>) => {
     setFailure(null);
     try {
       await action();
+      return true;
     } catch (error) {
       setFailure(messageOf(error));
+      return false;
     }
+  };
+
+  /** Runs [action] on the servers, then shows them as they are after it. */
+  const actOnServers = async (action: () => Promise<unknown>) => {
+    const done = await act(action);
+    await refreshServers();
+    return done;
   };
 
   const send = (text: string) =>
@@ -153,10 +184,19 @@ export function App() {
   const answered = lastMessage?.role === 'assistant' && lastMessage.tool_calls === undefined;
 
   return (
-    <div className={`app${active !== null && active.files.length > 0 ? ' with-files' : ''}`}>
+    <div
+      className={`app${!showServers && active !== null && active.files.length > 0 ? ' with-files' : ''}`}
+    >
       <aside className="sidebar">
         <h1 className="brand">Saphire</h1>
-        <button type="button" className="new-chat" onClick={() => setActiveId(null)}>
+        <button
+          type="button"
+          className="new-chat"
+          onClick={() => {
+            setShowServers(false);
+            setActiveId(null);
+          }}
+        >
           New chat
         </button>
         <nav>
@@ -165,7 +205,13 @@ export function App() {
               key={summary.id}
               className={`conversation-link${summary.id === activeId ? ' active' : ''}`}
             >
-              <button type="button" onClick={() => setActiveId(summary.id)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowServers(false);
+                  setActiveId(summary.id);
+                }}
+              >
                 {summary.busy && <span className="busy-dot" aria-label="Being answered" />}
                 {summary.title}
               </button>
@@ -181,34 +227,46 @@ export function App() {
             </div>
           ))}
         </nav>
+        <ServerList
+          servers={servers}
+          onAct={(action) => void actOnServers(action)}
+          onManage={() => setShowServers(true)}
+        />
       </aside>
-      <main className="chat">
-        <Messages
-          messages={active?.messages ?? []}
-          partial={isBusy(job) ? (job?.partial ?? '') : null}
-          loading={activeId !== null && active === null}
-        />
-        {active !== null && !isBusy(job) && !answered && (
-          <p className="failure">
-            {job?.state === 'failed'
-              ? (job.error ?? 'The answer failed.')
-              : job?.state === 'cancelled'
-                ? 'Stopped.'
-                : null}{' '}
-            <button type="button" onClick={() => void tryAgain()}>
-              Try again
-            </button>
-          </p>
-        )}
-        {failure !== null && <p className="failure">{failure}</p>}
-        <Composer
-          busy={isBusy(job)}
-          onSend={(text) => void send(text)}
-          onStop={() => void stop()}
-          focusKey={activeId}
-        />
-      </main>
-      {active !== null && active.files.length > 0 && <Files files={active.files} />}
+      {showServers ? (
+        <main className="chat">
+          <ServersPage servers={servers} onAct={actOnServers} />
+          {failure !== null && <p className="failure">{failure}</p>}
+        </main>
+      ) : (
+        <main className="chat">
+          <Messages
+            messages={active?.messages ?? []}
+            partial={isBusy(job) ? (job?.partial ?? '') : null}
+            loading={activeId !== null && active === null}
+          />
+          {active !== null && !isBusy(job) && !answered && (
+            <p className="failure">
+              {job?.state === 'failed'
+                ? (job.error ?? 'The answer failed.')
+                : job?.state === 'cancelled'
+                  ? 'Stopped.'
+                  : null}{' '}
+              <button type="button" onClick={() => void tryAgain()}>
+                Try again
+              </button>
+            </p>
+          )}
+          {failure !== null && <p className="failure">{failure}</p>}
+          <Composer
+            busy={isBusy(job)}
+            onSend={(text) => void send(text)}
+            onStop={() => void stop()}
+            focusKey={activeId}
+          />
+        </main>
+      )}
+      {!showServers && active !== null && active.files.length > 0 && <Files files={active.files} />}
     </div>
   );
 }

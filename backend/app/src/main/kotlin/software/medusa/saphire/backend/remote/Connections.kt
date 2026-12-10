@@ -39,6 +39,12 @@ private const val heartbeatSeconds = 15L
 
 private const val heartbeatMissesAllowed = 4
 
+/** Why [exception] happened, in the words of its first cause, which MINA wraps in its own. */
+private fun reasonOf(exception: Throwable): String {
+  val root = generateSequence(exception) { it.cause }.last()
+  return root.message ?: root.javaClass.simpleName
+}
+
 /** How Saphire connects to the remote servers. */
 data class SshSettings(
     /** The ssh-agent's socket, asked again at each connection; `SSH_AUTH_SOCK` by default. */
@@ -142,7 +148,7 @@ class Connections(
         val message =
             entry.hostKeyProblem
                 ?: "Connecting to ${server.user}@${server.host}:${server.port} failed: " +
-                    (exception.message ?: exception.javaClass.simpleName)
+                    reasonOf(exception)
         entry.hostKeyProblem = null
         entry.state = ConnectionState(ConnectionState.Status.FAILED, message)
         logger.warn("Connecting to {} failed", name, exception)
