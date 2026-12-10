@@ -14,7 +14,6 @@ import org.apache.sshd.agent.SshAgentServer
 import org.apache.sshd.agent.common.AbstractAgentProxy
 import org.apache.sshd.common.FactoryManager
 import org.apache.sshd.common.channel.ChannelFactory
-import org.apache.sshd.common.config.keys.u2f.SecurityKeyPublicKey
 import org.apache.sshd.common.session.ConnectionService
 import org.apache.sshd.common.session.Session
 import org.apache.sshd.common.session.SessionContext
@@ -25,19 +24,12 @@ import org.apache.sshd.common.util.buffer.ByteArrayBuffer
 private const val maxAnswerLength = 256 * 1024
 
 /**
- * Whether signing with [key] waits for a touch of the hardware key that holds it: an OpenSSH
- * security key (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`), made without
- * `no-touch-required`. Other keys may be on hardware too, like a YubiKey's PIV keys, but nothing in
- * them says so.
- */
-fun needsTouch(key: PublicKey): Boolean = key is SecurityKeyPublicKey<*> && !key.isNoTouchRequired
-
-/**
  * The ssh-agent at the Unix socket [socket], like the one `SSH_AUTH_SOCK` names, asked for keys and
- * signatures over JDK's own Unix sockets. [onSign] hears of each key it's asked to sign with,
- * before it signs: a hardware key, like a YubiKey, asks to be touched then.
+ * signatures over JDK's own Unix sockets. [awaitingSignature] hears when Saphire starts waiting for
+ * a signature, which may take a while (a hardware key, like a YubiKey, may wait for a touch), and
+ * when the wait is over.
  */
-class UnixSocketAgent(socket: Path, private val onSign: (PublicKey) -> Unit = {}) :
+class UnixSocketAgent(socket: Path, private val awaitingSignature: (Boolean) -> Unit = {}) :
     AbstractAgentProxy(null) {
   private val channel =
       SocketChannel.open(StandardProtocolFamily.UNIX).apply {
@@ -57,8 +49,12 @@ class UnixSocketAgent(socket: Path, private val onSign: (PublicKey) -> Unit = {}
       algo: String?,
       data: ByteArray?,
   ): Map.Entry<String, ByteArray> {
-    onSign(key)
-    return super.sign(session, key, algo, data)
+    awaitingSignature(true)
+    try {
+      return super.sign(session, key, algo, data)
+    } finally {
+      awaitingSignature(false)
+    }
   }
 
   @Synchronized
@@ -117,20 +113,20 @@ private object NoAgent : SshAgent {
 
 /**
  * Gives a session the ssh-agent at the socket [socket] names, when [usesAgent] says the session
- * signs in with it, telling [onSign] of each key it signs with; and forwards no agent to the
- * servers.
+ * signs in with it, telling [awaitingSignature] when the session waits for the agent's signature;
+ * and forwards no agent to the servers.
  */
 class UnixSocketAgentFactory(
     private val socket: () -> String?,
     private val usesAgent: (Session) -> Boolean,
-    private val onSign: (Session, PublicKey) -> Unit = { _, _ -> },
+    private val awaitingSignature: (Session, Boolean) -> Unit = { _, _ -> },
 ) : SshAgentFactory {
   override fun getChannelForwardingFactories(manager: FactoryManager?) = emptyList<ChannelFactory>()
 
   override fun createClient(session: Session, manager: FactoryManager?): SshAgent {
     if (!usesAgent(session)) return NoAgent
     val path = socket() ?: throw IOException("No ssh-agent: SSH_AUTH_SOCK isn't set")
-    return UnixSocketAgent(Path.of(path)) { onSign(session, it) }
+    return UnixSocketAgent(Path.of(path)) { awaitingSignature(session, it) }
   }
 
   override fun createServer(service: ConnectionService?): SshAgentServer =

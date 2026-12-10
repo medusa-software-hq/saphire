@@ -112,13 +112,13 @@ class Connections(
       listeners.forEach { it(name) }
     }
 
-    /** Tells, as the ssh-agent is about to sign with [key], whether it waits for a touch. */
-    fun signingWith(key: PublicKey) {
-      val touch = needsTouch(key)
+    /** Moves between [Status.SIGNING_IN] and [Status.AWAITING_SIGNATURE], keeping the deadline. */
+    fun awaitingSignature(awaiting: Boolean) {
+      val (from, to) =
+          if (awaiting) Status.SIGNING_IN to Status.AWAITING_SIGNATURE
+          else Status.AWAITING_SIGNATURE to Status.SIGNING_IN
       val state = state
-      if (state.status == Status.SIGNING_IN && state.touchNeeded != touch) {
-        moveTo(state.copy(touchNeeded = touch))
-      }
+      if (state.status == from) moveTo(state.copy(status = to))
     }
 
     /** Throws if the connection opened as of [generation] was cancelled since. */
@@ -154,8 +154,9 @@ class Connections(
                   val name = (session as? ClientSession)?.let(::serverOf)
                   name != null && store.server(name)?.identityFile == null
                 },
-                onSign = { session, key ->
-                  (session as? ClientSession)?.let(::serverOf)?.let(entries::get)?.signingWith(key)
+                awaitingSignature = { session, awaiting ->
+                  val name = (session as? ClientSession)?.let(::serverOf)
+                  name?.let(entries::get)?.awaitingSignature(awaiting)
                 },
             )
         CoreModuleProperties.HEARTBEAT_INTERVAL.set(this, settings.heartbeatInterval)

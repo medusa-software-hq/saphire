@@ -309,12 +309,10 @@ class RemoteServersTest {
             "$testUser\n",
             it.exec("a", "whoami", timeout, Cancellation()).output,
         )
-        // Told as the agent signed: an ECDSA key in the agent needs no touch
+        // Waiting for the agent's signature, between signing in and being signed in
         assertEquals(
-            listOf(null, false),
-            steps
-                .filter { step -> step.status == ConnectionState.Status.SIGNING_IN }
-                .map { step -> step.touchNeeded },
+            listOf("SIGNING_IN", "AWAITING_SIGNATURE", "SIGNING_IN", "CONNECTED"),
+            steps.map { step -> step.status.name }.dropWhile { name -> name != "SIGNING_IN" },
         )
       }
     } finally {
@@ -383,20 +381,6 @@ class RemoteServersTest {
       acceptor.interrupt()
       held.forEach { it.close() }
     }
-  }
-
-  @Test
-  fun `tells a security key, which waits for a touch, from other keys`() {
-    val ed25519 = org.apache.sshd.common.config.keys.KeyUtils.generateKeyPair("ssh-ed25519", 256)
-    val sk =
-        org.apache.sshd.common.config.keys.u2f.SkED25519PublicKey("ssh:", false, ed25519.public)
-    val noTouch =
-        org.apache.sshd.common.config.keys.u2f.SkED25519PublicKey("ssh:", true, ed25519.public)
-
-    assertTrue(needsTouch(sk))
-    assertEquals(false, needsTouch(noTouch))
-    assertEquals(false, needsTouch(ed25519.public))
-    assertEquals(false, needsTouch(key.keyPair.public))
   }
 
   @Test

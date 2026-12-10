@@ -14,7 +14,8 @@ export type RemoteServer = {
 };
 
 /**
- * A connection goes through `CONNECTING`, `EXCHANGING_KEYS` and `SIGNING_IN` to `CONNECTED`, or
+ * A connection goes through `CONNECTING`, `EXCHANGING_KEYS` and `SIGNING_IN` (with
+ * `AWAITING_SIGNATURE` while the ssh-agent signs) to `CONNECTED`, or
  * stops at one of them, in `FAILED` or `HOST_KEY_CHANGED`. One that dies once open is `LOST`; one
  * the user closes, or cancels, is `DISCONNECTED`.
  */
@@ -23,6 +24,7 @@ export type ConnectionStatus =
   | 'CONNECTING'
   | 'EXCHANGING_KEYS'
   | 'SIGNING_IN'
+  | 'AWAITING_SIGNATURE'
   | 'CONNECTED'
   | 'LOST'
   | 'FAILED'
@@ -38,11 +40,6 @@ export type ConnectionState = {
   readonly attempts?: number;
   /** When this step gives up, in milliseconds since the epoch, while connecting. */
   readonly deadline?: number;
-  /**
-   * Whether the ssh-agent, signing in, is signing with a security key (an `sk-…` key) that waits
-   * for a touch; none until it signs.
-   */
-  readonly touchNeeded?: boolean;
   /** When the connection came to this state, in milliseconds since the epoch. */
   readonly since: number;
 };
@@ -63,7 +60,10 @@ export type ServerSettings = {
 };
 
 export const isOpening = (status: ConnectionStatus) =>
-  status === 'CONNECTING' || status === 'EXCHANGING_KEYS' || status === 'SIGNING_IN';
+  status === 'CONNECTING' ||
+  status === 'EXCHANGING_KEYS' ||
+  status === 'SIGNING_IN' ||
+  status === 'AWAITING_SIGNATURE';
 
 export const isProblem = (status: ConnectionStatus) =>
   status === 'FAILED' || status === 'HOST_KEY_CHANGED' || status === 'LOST';
