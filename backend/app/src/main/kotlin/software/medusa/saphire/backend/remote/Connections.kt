@@ -1,0 +1,223 @@
+package software.medusa.saphire.backend.remote
+
+import io.micronaut.serde.annotation.Serdeable
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.PublicKey
+import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import org.apache.sshd.client.SshClient
+import org.apache.sshd.client.auth.pubkey.UserAuthPublicKeyFactory
+import org.apache.sshd.client.config.hosts.HostConfigEntryResolver
+import org.apache.sshd.client.session.ClientSession
+import org.apache.sshd.common.AttributeRepository
+import org.apache.sshd.common.config.keys.KeyUtils
+import org.apache.sshd.common.config.keys.PublicKeyEntry
+import org.apache.sshd.common.keyprovider.KeyIdentityProvider
+import org.apache.sshd.common.session.Session
+import org.apache.sshd.common.session.SessionListener
+import org.apache.sshd.common.util.io.resource.PathResource
+import org.apache.sshd.common.util.security.SecurityUtils
+import org.apache.sshd.core.CoreModuleProperties
+import org.slf4j.LoggerFactory
+import software.medusa.saphire.backend.storage.RemoteServer
+import software.medusa.saphire.backend.storage.ServerStore
+
+private val logger = LoggerFactory.getLogger(Connections::class.java)
+
+/** Which server a session is for, kept with it from before it exchanges keys. */
+private val serverNameKey = AttributeRepository.AttributeKey<String>()
+
+private const val connectSeconds = 20L
+
+private const val authMinutes = 2L
+
+private const val heartbeatSeconds = 15L
+
+private const val heartbeatMissesAllowed = 4
+
+/** How Saphire connects to the remote servers. */
+data class SshSettings(
+    /** The ssh-agent's socket, asked again at each connection; `SSH_AUTH_SOCK` by default. */
+    val agentSocket: () -> String? = { System.getenv("SSH_AUTH_SOCK") },
+    val connectTimeout: Duration = Duration.ofSeconds(connectSeconds),
+    /** Long enough for the user to touch a hardware key as the agent signs. */
+    val authTimeout: Duration = Duration.ofMinutes(authMinutes),
+    /** How often a quiet connection is checked, so one that died is noticed. */
+    val heartbeatInterval: Duration = Duration.ofSeconds(heartbeatSeconds),
+    /** How many checks may go unanswered before the connection is taken as dead. */
+    val heartbeatMisses: Int = heartbeatMissesAllowed,
+)
+
+/** A server couldn't be reached, or refused what was asked of it. */
+class RemoteException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** How Saphire's connection to a server is. */
+@Serdeable
+data class ConnectionState(
+    val status: Status,
+    /** Why it last failed, or why it was closed. */
+    val error: String? = null,
+) {
+  @Serdeable
+  enum class Status {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    FAILED,
+  }
+}
+
+/**
+ * Saphire's connections to the remote servers: one SSH session for each, in this process, opened
+ * when it's first needed, or when the user asks, and opened again when it's needed after it closed.
+ * Every command, and every stream of a sync, is a channel of it. It forwards nothing and opens no
+ * socket on this machine, so nothing else here can use it; it closes as Saphire stops.
+ *
+ * Saphire signs in with the ssh-agent, or the key file the server's settings name, and reads
+ * nothing of `~/.ssh`. A server's host key is kept the first time Saphire connects to it, and any
+ * other key refused afterwards.
+ */
+class Connections(
+    private val store: ServerStore,
+    private val settings: SshSettings = SshSettings(),
+) : AutoCloseable {
+  private class Entry {
+    val lock = ReentrantLock()
+    @Volatile var session: ClientSession? = null
+    @Volatile var state = ConnectionState(ConnectionState.Status.DISCONNECTED)
+    /** Why the last host key was refused. */
+    @Volatile var hostKeyProblem: String? = null
+  }
+
+  private val entries = ConcurrentHashMap<String, Entry>()
+
+  private val client =
+      SshClient.setUpDefaultClient().apply {
+        // Saphire's own settings, not `~/.ssh`'s
+        hostConfigEntryResolver = HostConfigEntryResolver.EMPTY
+        keyIdentityProvider = KeyIdentityProvider.EMPTY_KEYS_PROVIDER
+        userAuthFactories = listOf(UserAuthPublicKeyFactory.INSTANCE)
+        serverKeyVerifier = { session, _, key -> verify(session, key) }
+        agentFactory =
+            UnixSocketAgentFactory(settings.agentSocket) { session ->
+              val name = (session as? ClientSession)?.let(::serverOf)
+              name != null && store.server(name)?.identityFile == null
+            }
+        CoreModuleProperties.HEARTBEAT_INTERVAL.set(this, settings.heartbeatInterval)
+        CoreModuleProperties.HEARTBEAT_NO_REPLY_MAX.set(this, settings.heartbeatMisses)
+        CoreModuleProperties.AUTH_TIMEOUT.set(this, settings.authTimeout)
+        start()
+      }
+
+  /** The name of the server [session] is for, as it was given as it connected. */
+  private fun serverOf(session: ClientSession): String? =
+      session.connectionContext?.getAttribute(serverNameKey)
+
+  private fun entry(name: String) = entries.computeIfAbsent(name) { Entry() }
+
+  fun state(name: String): ConnectionState =
+      entries[name]?.state ?: ConnectionState(ConnectionState.Status.DISCONNECTED)
+
+  /** The open session to [name], connecting to it if there's none. */
+  fun session(name: String): ClientSession {
+    val entry = entry(name)
+    entry.lock.withLock {
+      entry.session
+          ?.takeIf { it.isOpen && it.isAuthenticated }
+          ?.let {
+            return it
+          }
+      val server = store.server(name) ?: throw RemoteException("There's no server named `$name`")
+      entry.state = ConnectionState(ConnectionState.Status.CONNECTING)
+      try {
+        return connect(server, entry).also {
+          entry.session = it
+          entry.state = ConnectionState(ConnectionState.Status.CONNECTED)
+        }
+      } catch (exception: IOException) {
+        val message =
+            entry.hostKeyProblem
+                ?: "Connecting to ${server.user}@${server.host}:${server.port} failed: " +
+                    (exception.message ?: exception.javaClass.simpleName)
+        entry.hostKeyProblem = null
+        entry.state = ConnectionState(ConnectionState.Status.FAILED, message)
+        logger.warn("Connecting to {} failed", name, exception)
+        throw RemoteException(message, exception)
+      }
+    }
+  }
+
+  private fun connect(server: RemoteServer, entry: Entry): ClientSession {
+    val context = AttributeRepository.ofKeyValuePair(serverNameKey, server.name)
+    val session =
+        client
+            .connect(server.user, server.host, server.port, context, null)
+            .verify(settings.connectTimeout)
+            .session
+    try {
+      server.identityFile?.let { file ->
+        val path = Path.of(file.replaceFirst(Regex("^~(?=/|$)"), System.getProperty("user.home")))
+        if (!Files.isReadable(path)) throw RemoteException("Can't read the key file `$file`")
+        val keys =
+            Files.newInputStream(path).use {
+              SecurityUtils.loadKeyPairIdentities(session, PathResource(path), it, null)
+            }
+        keys.forEach(session::addPublicKeyIdentity)
+      }
+      session.auth().verify(settings.authTimeout)
+    } catch (exception: IOException) {
+      session.close(true)
+      throw exception
+    }
+
+    session.addSessionListener(
+        object : SessionListener {
+          override fun sessionClosed(closed: Session) {
+            if (entry.session === closed) {
+              entry.session = null
+              entry.state =
+                  ConnectionState(
+                      ConnectionState.Status.DISCONNECTED,
+                      if (entry.state.status == ConnectionState.Status.CONNECTED) {
+                        "The connection was lost"
+                      } else null,
+                  )
+            }
+          }
+        }
+    )
+    logger.info("Connected to {}", server.name)
+    return session
+  }
+
+  private fun verify(session: ClientSession, key: PublicKey): Boolean {
+    val name = serverOf(session) ?: return false
+    val offered = PublicKeyEntry.toString(key)
+    if (store.trustHostKey(name, offered)) return true
+    entry(name).hostKeyProblem =
+        "The host key of `$name` isn't the one Saphire kept the first time it connected " +
+            "(now ${KeyUtils.getFingerPrint(key)}). If the server was reinstalled, forget its " +
+            "host key in Saphire and connect again."
+    return false
+  }
+
+  /** Closes the session to [name], if there's one; it's opened again when it's needed. */
+  fun disconnect(name: String) {
+    val entry = entries[name] ?: return
+    entry.lock.withLock {
+      val session = entry.session
+      entry.session = null
+      entry.state = ConnectionState(ConnectionState.Status.DISCONNECTED)
+      session?.close(false)
+    }
+  }
+
+  override fun close() {
+    entries.keys.forEach(::disconnect)
+    client.stop()
+  }
+}

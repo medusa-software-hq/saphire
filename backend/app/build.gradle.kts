@@ -15,10 +15,15 @@ dependencies {
   implementation("com.zaxxer:HikariCP")
   implementation("org.flywaydb:flyway-core")
   implementation(libs.sqlite.jdbc)
+  // SSH to the remote servers, in this process; Ed25519 keys need EdDSA
+  implementation(libs.sshd.core)
+  runtimeOnly(libs.eddsa)
   runtimeOnly("ch.qos.logback:logback-classic")
 
   testImplementation("io.micronaut:micronaut-http-client")
   testImplementation(libs.kotlin.test)
+  // Remote servers in containers: OpenSSH and Git
+  testImplementation(libs.testcontainers)
 }
 
 micronaut {
@@ -32,8 +37,13 @@ micronaut {
 
 application {
   mainClass = "software.medusa.saphire.backend.MainKt"
-  // SQLite's driver loads its native library
-  applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
+  applicationDefaultJvmArgs =
+      listOf(
+          // SQLite's driver loads its native library
+          "--enable-native-access=ALL-UNNAMED",
+          // Saphire holds open SSH sessions: no other process may load an agent into it
+          "-XX:+DisableAttachMechanism",
+      )
 }
 
 // Interactive, with the model's key from the developer's environment

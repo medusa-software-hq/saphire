@@ -7,14 +7,19 @@ import software.medusa.saphire.backend.agent.Agent
 import software.medusa.saphire.backend.agent.AgentSettings
 import software.medusa.saphire.backend.agent.LlmClient
 import software.medusa.saphire.backend.agent.LlmSettings
+import software.medusa.saphire.backend.agent.RemoteTools
 import software.medusa.saphire.backend.agent.Runner
 import software.medusa.saphire.backend.agent.Tools
 import software.medusa.saphire.backend.api.ConversationController
 import software.medusa.saphire.backend.api.HealthController
+import software.medusa.saphire.backend.api.ServerController
+import software.medusa.saphire.backend.remote.Connections
+import software.medusa.saphire.backend.remote.SshSettings
 import software.medusa.saphire.backend.storage.ConversationStore
 import software.medusa.saphire.backend.storage.Database
 import software.medusa.saphire.backend.storage.FileStore
 import software.medusa.saphire.backend.storage.JobStore
+import software.medusa.saphire.backend.storage.ServerStore
 
 /** Saphire, running; closing it stops it, giving back the jobs it was running. */
 interface SaphireHandle : AutoCloseable {
@@ -41,6 +46,7 @@ data object SaphireStarter {
       databasePath: Path,
       llm: LlmSettings,
       settings: AgentSettings = AgentSettings(),
+      ssh: SshSettings = SshSettings(),
   ): SaphireHandle {
     val dataSource = Database.connect(databasePath)
 
@@ -48,7 +54,10 @@ data object SaphireStarter {
     runCatching { Database.migrate(dataSource) }.onFailure { dataSource.close() }.getOrThrow()
 
     val jobStore = JobStore(dataSource)
-    val agent = Agent(jobStore, LlmClient(llm), Tools(FileStore(dataSource)), settings)
+    val serverStore = ServerStore(dataSource)
+    val connections = Connections(serverStore, ssh)
+    val tools = Tools(FileStore(dataSource), RemoteTools(serverStore, connections))
+    val agent = Agent(jobStore, LlmClient(llm), tools, settings)
     val runner = Runner(jobStore, agent, settings)
 
     val context = runCatching {
@@ -59,6 +68,7 @@ data object SaphireStarter {
           .singletons(
               HealthController(),
               ConversationController(ConversationStore(dataSource), runner),
+              ServerController(serverStore, connections),
           )
           .properties(
               mapOf(
@@ -69,7 +79,10 @@ data object SaphireStarter {
           )
           .start()
     }
-        .onFailure { dataSource.close() }
+        .onFailure {
+          connections.close()
+          dataSource.close()
+        }
         .getOrThrow()
 
     val server = runCatching {
@@ -79,6 +92,7 @@ data object SaphireStarter {
         .onFailure {
           runner.close()
           context.close()
+          connections.close()
           dataSource.close()
         }
         .getOrThrow()
@@ -90,6 +104,7 @@ data object SaphireStarter {
         server.close()
         context.close()
         runner.close()
+        connections.close()
         dataSource.close()
       }
     }

@@ -60,7 +60,7 @@ class Agent(
       if (pending.isNotEmpty()) {
         for (call in pending) {
           cancellation.throwIfCancelled()
-          val result = tools.call(job.conversationId, call)
+          val result = tools.call(job.conversationId, call, cancellation)
           save(job, ChatMessage("tool", result, toolCallId = call.id))
         }
         continue
@@ -95,7 +95,7 @@ class Agent(
     val written = StringBuilder()
     var savedAt = 0L
 
-    return llmClient.complete(messages, tools.definitions, cancellation) { piece ->
+    return llmClient.complete(messages, tools.definitions(), cancellation) { piece ->
       written.append(piece)
       val now = System.currentTimeMillis()
       if (now - savedAt >= partialIntervalMillis) {

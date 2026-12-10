@@ -31,18 +31,38 @@ private val pathProperty = "path" to stringProperty("The file's path, like `note
 
 private val argumentsType = Argument.mapOf(String::class.java, Any::class.java)
 
-/** A tool was called wrongly; the model is told why, so it can call it again. */
-class ToolException(message: String) : RuntimeException(message)
+/** A tool was called wrongly, or failed; the model is told why, so it can call it again. */
+class ToolException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/** The arguments the model called a tool with. */
+class Arguments(private val values: Map<String, Any?>) {
+  fun string(name: String): String =
+      values[name] as? String ?: throw ToolException("`$name` must be a string")
+
+  /** A whole number, if it's given. */
+  fun long(name: String): Long? =
+      when (val value = values[name]) {
+        null -> null
+        is Number ->
+            value.toLong().takeIf { it.toDouble() == value.toDouble() }
+                ?: throw ToolException("`$name` must be a whole number")
+        else -> throw ToolException("`$name` must be a number")
+      }
+}
 
 /**
  * What the agent can do besides answering: keep files of its own, one set for each conversation,
- * and calculate.
+ * calculate, and work on the remote servers, if there are [remote] tools.
  */
 class Tools(
     private val fileStore: FileStore,
+    private val remote: RemoteTools? = null,
     private val objectMapper: ObjectMapper = ObjectMapper.getDefault(),
 ) {
-  val definitions =
+  /** The tools, as the model is told of them; the remote ones name the servers there are now. */
+  fun definitions(): List<ToolDefinition> = localDefinitions + remote?.definitions().orEmpty()
+
+  private val localDefinitions =
       listOf(
           ToolDefinition(
               ToolFunction(
@@ -83,18 +103,26 @@ class Tools(
           ),
       )
 
-  /** Runs a call of a tool, answering with what the model is told back. */
-  fun call(conversationId: UUID, call: ToolCall): String =
+  /**
+   * Runs a call of a tool, answering with what the model is told back. A tool that runs long stops
+   * when [cancellation] is cancelled.
+   */
+  fun call(
+      conversationId: UUID,
+      call: ToolCall,
+      cancellation: Cancellation = Cancellation(),
+  ): String =
       try {
         val arguments = argumentsOf(call)
         when (call.function.name) {
           "list_files" -> listFiles(conversationId)
           "read_file" -> readFile(conversationId, pathIn(arguments))
-          "write_file" ->
-              writeFile(conversationId, pathIn(arguments), stringIn(arguments, "content"))
+          "write_file" -> writeFile(conversationId, pathIn(arguments), arguments.string("content"))
           "delete_file" -> deleteFile(conversationId, pathIn(arguments))
-          "calculate" -> Calculator.evaluate(stringIn(arguments, "expression"))
-          else -> throw ToolException("There's no tool named `${call.function.name}`")
+          "calculate" -> Calculator.evaluate(arguments.string("expression"))
+          else ->
+              remote?.call(call.function.name, arguments, cancellation)
+                  ?: throw ToolException("There's no tool named `${call.function.name}`")
         }
       } catch (exception: ToolException) {
         "Error: ${exception.message}"
@@ -126,18 +154,15 @@ class Tools(
     return "Deleted `$path`."
   }
 
-  private fun argumentsOf(call: ToolCall): Map<String, Any?> =
+  private fun argumentsOf(call: ToolCall): Arguments =
       try {
-        objectMapper.readValue(call.function.arguments, argumentsType) ?: emptyMap()
+        Arguments(objectMapper.readValue(call.function.arguments, argumentsType) ?: emptyMap())
       } catch (_: IOException) {
         throw ToolException("The arguments aren't a JSON object")
       }
 
-  private fun stringIn(arguments: Map<String, Any?>, name: String): String =
-      arguments[name] as? String ?: throw ToolException("`$name` must be a string")
-
-  private fun pathIn(arguments: Map<String, Any?>): String {
-    val path = stringIn(arguments, "path").trim().removePrefix("/")
+  private fun pathIn(arguments: Arguments): String {
+    val path = arguments.string("path").trim().removePrefix("/")
     if (path.length > maxPathLength || !pathMatches(path)) {
       throw ToolException(
           "A path is made of names of letters, digits, `.`, `_` and `-`, separated by `/`"

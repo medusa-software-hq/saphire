@@ -6,9 +6,15 @@ ksp = "2.3.12"
 ktfmt = "0.27.0"
 micronaut-plugin = "5.0.2"
 sqlite-jdbc = "3.55.0.0"
+sshd = "2.20.1"
+eddsa = "0.3.0"
+testcontainers = "2.0.5"
 
 [libraries]
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+eddsa = { module = "net.i2p.crypto:eddsa", version.ref = "eddsa" }
+sshd-core = { module = "org.apache.sshd:sshd-core", version.ref = "sshd" }
+testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 
 [plugins]
