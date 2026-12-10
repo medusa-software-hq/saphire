@@ -45,6 +45,20 @@ private fun reasonOf(exception: Throwable): String {
   return root.message ?: root.javaClass.simpleName
 }
 
+/** How many times a connection the server hung up on is tried. */
+private const val connectAttempts = 3
+
+private val retryDelay: Duration = Duration.ofMillis(500)
+
+/** Whether [exception] says the server closed the connection, rather than refused something. */
+private fun isHangUp(exception: Throwable): Boolean {
+  val reason = generateSequence(exception) { it.cause }.mapNotNull { it.message }.joinToString(" ")
+  val refused = Regex("authentication|Server key did not validate|timeout", RegexOption.IGNORE_CASE)
+  val closed = Regex("closed|reset|EOF|broken pipe", RegexOption.IGNORE_CASE)
+  return exception is java.io.EOFException ||
+      (closed.containsMatchIn(reason) && !refused.containsMatchIn(reason))
+}
+
 /** How Saphire connects to the remote servers. */
 data class SshSettings(
     /** The ssh-agent's socket, asked again at each connection; `SSH_AUTH_SOCK` by default. */
@@ -140,7 +154,7 @@ class Connections(
       val server = store.server(name) ?: throw RemoteException("There's no server named `$name`")
       entry.state = ConnectionState(ConnectionState.Status.CONNECTING)
       try {
-        return connect(server, entry).also {
+        return connectRetrying(server, entry).also {
           entry.session = it
           entry.state = ConnectionState(ConnectionState.Status.CONNECTED)
         }
@@ -153,6 +167,27 @@ class Connections(
         entry.state = ConnectionState(ConnectionState.Status.FAILED, message)
         logger.warn("Connecting to {} failed", name, exception)
         throw RemoteException(message, exception)
+      }
+    }
+  }
+
+  /**
+   * Connects, trying again a few times when the server hung up before Saphire signed in, as some
+   * servers' SSH daemons do now and then. A refused host key, or sign-in, isn't tried again, so a
+   * hardware key isn't asked to sign again for nothing.
+   */
+  private fun connectRetrying(server: RemoteServer, entry: Entry): ClientSession {
+    var attempt = 1
+    while (true) {
+      try {
+        return connect(server, entry)
+      } catch (exception: IOException) {
+        if (attempt >= connectAttempts || entry.hostKeyProblem != null || !isHangUp(exception)) {
+          throw exception
+        }
+        logger.info("{} hung up as Saphire connected; trying again", server.name)
+        Thread.sleep(retryDelay.toMillis() * attempt)
+        attempt++
       }
     }
   }
